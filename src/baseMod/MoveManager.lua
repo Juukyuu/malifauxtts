@@ -97,14 +97,14 @@ end
 
 	function CompleteMove(params)
 		local color = params.color;
-		
+
 		if #(MoveState[color].moveSteps) == 0 then
 			MoveState[color].destination = MoveState[color].movingPlayer.getPointerPosition();
 			MoveState[color].object_target.setPosition(MoveState[color].destination)
 		else
 			MoveState[color].object_target.setPosition(MoveState[color].currentMoveCenter)
 		end
-		
+
 		clean_move_flow(color)
 	end
 	
@@ -247,7 +247,7 @@ end
 			type='custom_model',
 			position=MoveState[color].currentMoveCenter,
 			rotation=Vector(0,0,0),
-			scale={bound.size.x,1,bound.size.z},
+			scale={bound.size.x,15,bound.size.z},
 			mass=0,
 			use_gravity=false,
 			sound=false,
@@ -341,7 +341,7 @@ end
 									attributes={
 										id='move_trail',
 										rectAlignment='LowerCenter',
-										height='0',
+										height='50',
 										width='100',
 										spacing='5',
 										color='#aaaa3355',

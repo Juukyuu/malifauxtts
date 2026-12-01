@@ -37,6 +37,11 @@ local LOCK_ICON_URL = "https://raw.githubusercontent.com/farabaugh100/malifauxtt
 local UNLOCK_ICON_URL = "https://raw.githubusercontent.com/farabaugh100/malifauxtts/Temporals_Branch/assets/img/baseMod/Unlocked_Icon.png"
 local LOCK_BUTTON_COLOR = "#FFFFFF"  -- Colour for locked
 local UNLOCK_BUTTON_COLOR = "#FFFFFF"  -- Colour for unlocked
+
+-- HUD icon transparency, as 2 hex digits added to the end of the icon colour:
+-- "00" = invisible, "80" = half see-through, "ff" = solid.
+local HUD_ALPHA_ON  = 'ff'  -- condition/extra is active (value > 0)
+local HUD_ALPHA_OFF = '7D'  -- condition/extra is off (was '22', about 13%)
 	
 -- function to sync the lock button appearance
 
@@ -352,7 +357,7 @@ end
 	
 		for k,color in pairs({'Red', 'Blue','Grey','Black'}) do
 			self.UI.setAttributes(color.."_ConditionImage_".. name, {
-				color= Conditions[imageName].color .. (state.conditions[name] > 0  and 'ff' or '22'),
+				color= Conditions[imageName].color .. (state.conditions[name] > 0  and HUD_ALPHA_ON or HUD_ALPHA_OFF),
 				image= imageName,
 			});
 			self.UI.setAttributes(color.."_ConditionText_".. name, {
@@ -368,7 +373,7 @@ end
 	
 		for k,color in pairs({'Red', 'Blue','Grey','Black'}) do
 			self.UI.setAttributes(color.."_ConditionImage_".. name, {
-				color= Conditions[imageName].color .. (state.extras[name] > 0  and 'ff' or '22'),
+				color= Conditions[imageName].color .. (state.extras[name] > 0  and HUD_ALPHA_ON or HUD_ALPHA_OFF),
 				image= imageName,
 			});
 			self.UI.setAttributes(color.."_ConditionText_".. name, {
@@ -637,7 +642,7 @@ end
 
 		if extrasKeys[name] then
 			local imageName = (secondary == nil and name or (state.extras[name] > 1 and name or secondary));
-			local colorBlock = Conditions[imageName].color .. (state.extras[name] > 0  and 'ff' or '22'); --.. [[|]] .. Conditions[imageName].color .. [[ff|#00000000|#00000000]];
+			local colorBlock = Conditions[imageName].color .. (state.extras[name] > 0  and HUD_ALPHA_ON or HUD_ALPHA_OFF); --.. [[|]] .. Conditions[imageName].color .. [[ff|#00000000|#00000000]];
 			return [[
 				<Image id="]]..color ..[[_ConditionImage_]]..name ..[[" image="]] .. imageName .. [[" color="]] .. colorBlock .. [[" rectAlignment='LowerLeft' width=']] ..size..[[' height=']] ..size..[['/>
 				<Text  id="]]..color ..[[_ConditionText_]]..name ..[[" active=']] .. (Conditions[name].stacks and state.extras[name] > 0 and 'true' or 'false')  ..[['  fontSize=']] ..math.floor(size*0.85)..[[' text=']] .. state.extras[name] .. [[' color='#ffffff' fontStyle='Bold'  rectAlignment='LowerLeft' outline='#000000' outlineSize='1 1' />
@@ -645,7 +650,7 @@ end
 		end
 
 		local imageName = (secondary == nil and name or (state.conditions[name] > 1 and name or secondary));
-		local colorBlock = Conditions[imageName].color .. (state.conditions[name] > 0  and 'ff' or '22'); --.. [[|]] .. Conditions[imageName].color .. [[ff|#00000000|#00000000]];
+		local colorBlock = Conditions[imageName].color .. (state.conditions[name] > 0  and HUD_ALPHA_ON or HUD_ALPHA_OFF); --.. [[|]] .. Conditions[imageName].color .. [[ff|#00000000|#00000000]];
 		return [[
 			<Image id="]]..color ..[[_ConditionImage_]]..name ..[[" image="]] .. imageName .. [[" color="]] .. colorBlock .. [[" rectAlignment='LowerLeft' width=']] ..size..[[' height=']] ..size..[['/>
 			<Text  id="]]..color ..[[_ConditionText_]]..name ..[[" active=']] .. (Conditions[name].stacks and state.conditions[name] > 0 and 'true' or 'false')  ..[['  fontSize=']] ..math.floor(size*0.85)..[[' text=']] .. state.conditions[name] .. [[' color='#ffffff' fontStyle='Bold'  rectAlignment='LowerLeft' outline='#000000' outlineSize='1 1' />
@@ -655,9 +660,9 @@ end
 
 
 	Conditions = {
-		Aura = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/movenode.png", color="#99aa22", stacks=true },
-		Activated  = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/flag.png", color="#bbbb22", stacks=false },
-		Mode  = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/gear.png", color="#bbffbb", stacks=false, loop = 2 },
+		Aura = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/movenode.png", color="#ff0000", stacks=true },
+		Activated  = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/flag.png", color="#ff0000", stacks=false },
+		Mode  = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/gear.png", color="#ff0000", stacks=false, loop = 2 },
 		--REPLACE WITH CONTENTS OF model prototype 1 GOOGLE DOC
 		Abandoned ={ url="https://raw.githubusercontent.com/farabaugh100/malifauxtts/refs/heads/main/assets/Tokens/Abandoned.png", color="#FFFFFF",stacks=false},
 	Adaptable ={ url="https://raw.githubusercontent.com/farabaugh100/malifauxtts/refs/heads/main/assets/Tokens/Adaptable.png", color="#FFFFFF",stacks=false},

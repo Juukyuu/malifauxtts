@@ -8,6 +8,9 @@ local cardBackImage;
 local health;
 local imageScale;
 local modelImage;
+-- Optional 3D sculpt that replaces the flat figurine. nil = use modelImage as before.
+-- { mesh="url", diffuse="url", collider="url", scale=1, rotY=0, offsetY=0.16 }
+local modelSculpt;
 local name;
 local characteristics;
 local crewCard;
@@ -50,6 +53,7 @@ function createStatCard(params)
     health = params["health"]
     imageScale = params["imageScale"]
     modelImage = params["modelImage"]
+    modelSculpt = params["modelSculpt"]
     name = params["name"]
     playerColor =params["playerColor"]
     faction = params["faction"]
@@ -77,33 +81,30 @@ function createCrewCard(params)
     self.onSave()
     self.reload()
 end
+-- Same colours as the Factions table in baseMod/CrewFetcher.lua (keep them in sync).
+local FACTION_COLORS = {
+    ["Guild"]              = {191, 26, 33},
+    ["Arcanist"]           = {0, 90, 154},
+    ["Arcanists"]          = {0, 90, 154},
+    ["Resurrectionist"]    = {37, 136, 69},
+    ["Resurrectionists"]   = {37, 136, 69},
+    ["Neverborn"]          = {95, 53, 129},
+    ["Ten Thunders"]       = {208, 95, 36},
+    ["Outcast"]            = {181, 143, 18},
+    ["Outcasts"]           = {181, 143, 18},
+    ["Explorer's Society"] = {0, 114, 111},
+    ["Explorers Society"]  = {0, 114, 111},
+    ["Bayou"]              = {145, 93, 35},
+}
+
 function factionColorLookup(faction)
-    if faction=="Guild" then
-        return Color(.70,0.19,.17)
-    elseif faction=="Arcanists" then
-        return Color(0/255, 90/255, 154/255);
-    elseif faction=="Arcanist" then
-        return Color(0/255, 90/255, 154/255);
-    elseif faction=="Resurrectionists" then
-        return Color(37/255, 136/255, 69/255);
-    elseif faction=="Resurrectionist" then
-        return Color(37/255, 136/255, 69/255);
-    elseif faction=="Neverborn" then
-        return Color(95/255, 53/255, 129/255);
-    elseif faction=="Ten Thunders" then
-        return Color(208/255, 95/255, 36/255);
-    elseif faction=="Outcast" then
-        return Color(181/255, 143/255, 18/255)
-    elseif faction=="Explorer's Society" then
-        return Color(0/255, 114/255, 111/255)
-    elseif faction=="Explorers Society" then
-        return Color(0/255, 114/255, 111/255)
-    elseif faction=="Explorers Society" then
-        return Color(145/255, 93/255, 35/255)
-    else
+    local rgb = FACTION_COLORS[faction]
+    if rgb == nil then
+        print("Statcard '" .. tostring(name) .. "': unknown faction '" .. tostring(faction) .. "', using default base colour")
         return Color(.70,0.19,.17)
     end
-end 
+    return Color(rgb[1]/255, rgb[2]/255, rgb[3]/255)
+end
 
 function createModel(position)
     local pos = position:add(Vector(0,2,0))
@@ -116,15 +117,23 @@ function createModel(position)
 
     model.setScale({x=baseScale, y=1, z=baseScale})
     attachments = model.getAttachments()
-    for key,value in pairs(attachments) do
-        modelElement = model.removeAttachment(0)
-        modelElement.setCustomObject({
-            image = modelImage,
-            image_secondary = modelImage,
-            image_scalar = imageScale
-        })
-        modelElement.setScale(Vector(0.40 * baseScale, 0.40 * baseScale, 0.2 ));
-        model.addAttachment(modelElement)
+    if hasSculpt() then
+        -- Throw away the prototype's flat figurine and attach the 3D sculpt instead.
+        for key,value in pairs(attachments) do
+            model.removeAttachment(0).destruct()
+        end
+        attachSculpt(model)
+    else
+        for key,value in pairs(attachments) do
+            modelElement = model.removeAttachment(0)
+            modelElement.setCustomObject({
+                image = modelImage,
+                image_secondary = modelImage,
+                image_scalar = imageScale
+            })
+            modelElement.setScale(Vector(0.40 * baseScale, 0.40 * baseScale, 0.2 ));
+            model.addAttachment(modelElement)
+        end
     end
     model.setDescription(objectData.Description)
     model.setName(name)
@@ -134,6 +143,52 @@ function createModel(position)
 
     mini = model
     -- end
+end
+
+-- True when this card has a usable 3D sculpt (at least a mesh URL).
+function hasSculpt()
+    return type(modelSculpt) == "table"
+        and type(modelSculpt.mesh) == "string"
+        and modelSculpt.mesh ~= ""
+end
+
+-- Spawns the sculpt as a Custom_Model and attaches it to the model's base.
+-- The mesh downloads asynchronously, so the attach happens in the spawn callback.
+-- By then the base may have dropped onto the table, so the sculpt is re-placed
+-- on the base's current position just before attaching.
+function attachSculpt(model)
+    local s = modelSculpt
+    local scale   = tonumber(s.scale) or 1
+    local rotY    = tonumber(s.rotY) or 0
+    local offsetY = tonumber(s.offsetY) or 0.16
+
+    local sculpt = spawnObject({
+        type = "Custom_Model",
+        position = model.getPosition(),
+        rotation = model.getRotation(),
+        scale = {scale, scale, scale},
+        sound = false,
+        callback_function = function(obj)
+            -- The base may have been deleted while the mesh was downloading.
+            -- (In TTS a destroyed object compares equal to nil.)
+            if model == nil then
+                obj.destruct()
+                return
+            end
+            obj.setPosition(model.positionToWorld({0, offsetY, 0}))
+            obj.setRotation(model.getRotation() + Vector(0, rotY, 0))
+            obj.setLock(true)
+            model.addAttachment(obj)
+        end,
+    })
+    sculpt.setCustomObject({
+        mesh     = s.mesh,
+        diffuse  = s.diffuse or "",
+        collider = s.collider or "",
+        convex   = true,
+        type     = 1,  -- 1 = Figurine (same as the hand-made sculpt e7ef07)
+        material = 3,  -- 3 = Cardboard (same as e7ef07)
+    })
 end
 
 function ui_pingmini(player)
@@ -212,6 +267,7 @@ function onSave()
         health = health,
         imageScale = imageScale,
         modelImage = modelImage,
+        modelSculpt = modelSculpt,
         name = name,
         playerColor = playerColor, 
         faction = faction,
@@ -231,13 +287,17 @@ function onLoad(save)
     health = data.health;
     imageScale = data.imageScale;
     modelImage = data.modelImage;
+    modelSculpt = data.modelSculpt;
     characteristics=data.characteristics;
-    crewCard=crewCard;
+    crewCard=data.crewCard;
     --cardFrontImage = data.cardFrontImage;
     --cardBackImage =data.cardBackImage;
     name = data.name;
     faction = data.faction or 'Arcanist';
     playerColor = data.playerColor or 'Blue';
+    -- factionColor is not saved, so rebuild it from the faction after every load/reload.
+    -- Without this, "Spawn Model" used the default red for every faction.
+    factionColor = factionColorLookup(faction);
 
     rebuildUI()
 end
