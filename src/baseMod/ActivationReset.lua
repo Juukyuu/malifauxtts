@@ -31,13 +31,12 @@ local HINT_TINT      = {1, 0.8, 0.3}                             -- amber text f
 local BUTTON_GUID = "4fea81"   -- the black Go piece under ROUND
 local ROUND_GUID  = "85c4c6"   -- the ROUND counter; the label is turned to read the same way as it
 
--- Button look. Width/height/font are in TTS button units (bigger number = bigger).
--- The button itself is see-through, so the Go piece is what you see; only the
--- label is drawn on top. Widen BUTTON_WIDTH/HEIGHT if clicks near the edge miss.
+-- Button look. The button itself is see-through, so the Go piece is what you
+-- see; only the label is drawn on top. The click area is sized from the piece.
 local BUTTON_LABEL      = "CLEAR\nACTIVATED"
 local BUTTON_FONT_SIZE  = 90
-local BUTTON_WIDTH      = 420
-local BUTTON_HEIGHT     = 420
+local CLICK_MARGIN      = 1.25                -- click area vs the piece's size (1.25 = 25% wider; raise if edge clicks miss)
+local UNITS_PER_INCH    = 500                 -- button width/height units per inch (estimate)
 local BUTTON_FONT_COLOR = {1, 1, 1}
 local BUTTON_COLOR      = {0, 0, 0, 0}        -- fully transparent
 local BUTTON_HOVER      = {1, 0.35, 0.12, 0.35} -- orange glow on hover
@@ -91,8 +90,13 @@ local function addButton(piece)
 
     -- Button positions are in the piece's local (scaled) space. Measure the
     -- piece's real height and convert, so the label sits just above its top.
-    local halfHeight = piece.getBoundsNormalized().size.y / 2
-    local localTop = (halfHeight + 0.02) / s.y
+    local size = piece.getBoundsNormalized().size
+    local localTop = (size.y / 2 + 0.02) / s.y
+
+    -- Make the click area cover the whole piece, plus a margin, so clicks on
+    -- its edge and sloping sides count too.
+    local clickWidth  = math.ceil(size.x * UNITS_PER_INCH * CLICK_MARGIN)
+    local clickHeight = math.ceil(size.z * UNITS_PER_INCH * CLICK_MARGIN)
 
     -- Turn the label to read the same way as ROUND's number. Button rotation
     -- is relative to the piece, so use the difference between the two.
@@ -110,8 +114,8 @@ local function addButton(piece)
         -- A button is stretched along with its object. Divide by the piece's
         -- scale so the sizes above mean the same whatever the piece's scale is.
         scale          = {1 / s.x, 1 / s.y, 1 / s.z},
-        width          = BUTTON_WIDTH,
-        height         = BUTTON_HEIGHT,
+        width          = clickWidth,
+        height         = clickHeight,
         font_size      = BUTTON_FONT_SIZE,
         font_color     = BUTTON_FONT_COLOR,
         color          = BUTTON_COLOR,

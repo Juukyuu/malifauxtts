@@ -9,8 +9,10 @@ local health;
 local imageScale;
 local modelImage;
 -- Optional 3D sculpt that replaces the flat figurine. nil = use modelImage as before.
--- { mesh="url", diffuse="url", collider="url", scale=1, rotY=0, offsetY=0.16 }
+-- { mesh="url", diffuse="url", scale=1, rotY=0, offsetY=0.16 }
 local modelSculpt;
+-- Every sculpt uses this collider. A collider link on the card is ignored.
+local SCULPT_COLLIDER = "https://steamusercontent-a.akamaihd.net/ugc/922542758751649800/E140136A8F24712A0CE7E63CF05809EE5140A8B7/"
 local name;
 local characteristics;
 local crewCard;
@@ -184,7 +186,7 @@ function attachSculpt(model)
     sculpt.setCustomObject({
         mesh     = s.mesh,
         diffuse  = s.diffuse or "",
-        collider = s.collider or "",
+        collider = SCULPT_COLLIDER,
         convex   = true,
         type     = 1,  -- 1 = Figurine (same as the hand-made sculpt e7ef07)
         material = 3,  -- 3 = Cardboard (same as e7ef07)
