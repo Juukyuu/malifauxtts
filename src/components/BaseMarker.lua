@@ -15,11 +15,27 @@ end
 function onLoad(save)
     rebuildAssets()
     self.UI.setXml(ui())
+    removeLeftoverAura()
     showAura()
 end
 function onSave()
 end
+-- The aura ring has no script of its own: this marker moves it. (TTS 2.0 blocks
+-- taking a marker out of a bag if its script writes scripts onto other objects.)
+-- It follows auraParent (another object, see AuraFollowObject) or, if that's nil,
+-- this marker.
+local auraParent = nil
+local lastFollowed = nil
 function onUpdate()
+    local aura = ChildObjs.aura_obj
+    if aura == nil then return end
+    if auraParent == nil then auraParent = nil end -- also clears a destroyed object
+    local target = auraParent or self
+    if not target.resting or lastFollowed ~= target then
+        lastFollowed = target
+        aura.setPosition(target.getPosition())
+        aura.setRotation({0, target.getRotation().y, 0}) -- keep the aura flat: Malifaux measures horizontally
+    end
 end
 ------ STATE ACTIONS ------------------------
 function SetInitialState(newState) --Tobe called from the reference card
@@ -73,14 +89,10 @@ function setThickness(thickness)
 end
 ------ MODEL MANIPULATION -------------------
 function AuraFollowObject(params)
-    if ChildObjs.aura_obj ~= nil then
-        ChildObjs.aura_obj.setVar('parent',params.obj);
-    end
+    auraParent = params.obj
 end
 function AuraResetFollow()
-    if ChildObjs.aura_obj ~= nil then
-        ChildObjs.aura_obj.setVar('parent',self);
-    end
+    auraParent = nil
 end
 ------ UI GENERATION ------------------------
 function Sync()
@@ -159,6 +171,22 @@ end
 Conditions = {
     Aura = { url="https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/ui/movenode.png", color="#99aa22", stacks=true }
 }
+-- Marks an aura ring as belonging to the marker with this GUID (aura memo).
+AURA_MEMO_PREFIX = 'BaseMarkerAura:'
+function disableCollider(obj)
+    if obj == nil then return end
+    local collider = obj.getComponent('BoxCollider') or obj.getComponent('MeshCollider')
+    if collider ~= nil then collider.set('enabled', false) end
+end
+-- An aura ring is saved with the game, but nothing moves it after a reload until
+-- showAura makes a new one. Delete the old one so it isn't left behind.
+-- (Rings made before this change had their own script and delete themselves.)
+function removeLeftoverAura()
+    local memo = AURA_MEMO_PREFIX .. self.getGUID()
+    for _, obj in ipairs(getObjects()) do
+        if obj ~= self and obj.memo == memo then obj.destruct() end
+    end
+end
 function showAura()
     local bound = self.getBoundsNormalized();
     local a=(state.conditions.Aura > 0) and (state.conditions.Aura+(bound.size.x/2)+0.02) or 0; --based on model base size
@@ -167,7 +195,7 @@ function showAura()
     ChildObjs.aura_obj=spawnObject({
         type='custom_model',
         position=self.getPosition(),
-        rotation=self.getRotation(),
+        rotation={0, self.getRotation().y, 0}, -- flat (yaw only), even on a slope
         scale={a,1,a},
         mass=0,
         use_gravity=false,
@@ -175,32 +203,12 @@ function showAura()
         snap_to_grid=false,
         callback_function=function(b)
             b.setColorTint(clr)
-            b.setVar('parent',self)
-            b.setLuaScript([[
-            local lastParent = nil
-            function onLoad() 
-            (self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false)
-            Wait.condition(
-            function() 
-            (self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false) 
-            end, 
-            function() 
-            return not(self.loading_custom) 
-            end
-            ) 
-            end 
-            function onUpdate() 
-            if (parent ~= nil) then 
-            if (not parent.resting or lastParent ~= parent) then 
-            lastParent = parent
-            self.setPosition(parent.getPosition())
-            self.setRotation(parent.getRotation()) 
-            end 
-            else 
-            self.destruct() 
-            end 
-            end
-            ]])
+            b.memo = AURA_MEMO_PREFIX .. self.getGUID() -- lets removeLeftoverAura find it after a reload
+            -- Nothing should bump into the ring: turn its collider off now and again
+            -- once the custom mesh has finished loading.
+            disableCollider(b)
+            Wait.condition(function() disableCollider(b) end,
+                function() return b == nil or not b.loading_custom end)
             b.getComponent('MeshRenderer').set('receiveShadows',false)
             b.mass=0
             b.bounciness=0

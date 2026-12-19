@@ -13,6 +13,8 @@ local modelImage;
 local modelSculpt;
 -- Every sculpt uses this collider. A collider link on the card is ignored.
 local SCULPT_COLLIDER = "https://steamusercontent-a.akamaihd.net/ugc/922542758751649800/E140136A8F24712A0CE7E63CF05809EE5140A8B7/"
+-- Behavior type given to spawned models (TTS custom model types: 0 = Generic, 1 = Figurine).
+local MODEL_BEHAVIOR_FIGURINE = 1
 local name;
 local characteristics;
 local crewCard;
@@ -115,7 +117,15 @@ function createModel(position)
 
     modelPrototype = getObjectFromGUID(prototypes.base)
     local rot = self.getRotation()
-    model = modelPrototype.clone({position=pos,rotation=rot})
+    -- Spawn a copy of the prototype with its Behavior set to Figurine.
+    -- (clone() would copy the prototype's Generic type, and a type can't be
+    -- changed on an object that already exists.)
+    local data = modelPrototype.getData()
+    data.GUID = nil  -- let TTS give the new model its own GUID
+    if data.CustomMesh ~= nil then
+        data.CustomMesh.TypeIndex = MODEL_BEHAVIOR_FIGURINE
+    end
+    model = spawnObjectData({data = data, position = pos, rotation = rot})
 
     model.setScale({x=baseScale, y=1, z=baseScale})
     attachments = model.getAttachments()

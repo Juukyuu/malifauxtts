@@ -124,21 +124,34 @@ function endStowAway()
     if prs == "" then cb = nill  Global.setVar("hld", 0)  hmBag()  end
 end
 
+-- Objects the trash must never delete, even if a map's data lists their GUID: the
+-- deployment overlay's four states (Menu Manager). Hopscotch's data lists b6d707 and
+-- Abandon Hope's lists a32ed4, because the overlay was on the board when they were saved.
+local TRASH_NEVER = { ["3550d9"] = true, ["20bee9"] = true, ["a32ed4"] = true, ["b6d707"] = true }
+
+-- Takes the current map off the table: deletes every piece listed in the used-up
+-- bag's data (one line per piece, "--<guid>,x,y,z,rx,ry,rz") that is still near the
+-- board, then the bag itself, and moves the board mat back.
+-- The old version split the data on Windows line breaks (\r\n) only. A bag whose data
+-- had lost its \r (Coastal Retreat's had) got cut after the first piece, so only one
+-- piece was deleted. It now reads each line whatever the line break.
 function btnTrash()
     if cb or Global.getVar("hld") != 0 then broadcastToAll("The Current Set is Busy...", {0.943, 0.745, 0.14})  do return  end  end
     if bb then
-        local p  local s = getObjectFromGUID(bb).getLuaScript()
-        if string.sub(s, string.len(s)-1) != string.char(13)..string.char(10) then s = s..string.char(13)..string.char(10) end
-        while s != "" do
-            if getObjectFromGUID(string.sub(s, 3, 8)) then
-                p = getObjectFromGUID(string.sub(s, 3, 8)).getPosition()
+        local bag = getObjectFromGUID(bb)
+        if bag == nil then bb = nil  btnGetSod()  do return  end  end
+        for line in string.gmatch(bag.getLuaScript(), "[^\r\n]+") do
+            local g = string.sub(line, 3, 8)
+            local piece = getObjectFromGUID(g)
+            if string.sub(line, 1, 2) == "--" and piece and not TRASH_NEVER[g] then
+                local p = piece.getPosition()
                 if math.abs(p[3]) < 26 and math.abs(p[1]) < 44 and math.abs(p[2]) < 26 then
-                    if getObjectFromGUID("649822") then getObjectFromGUID("649822").call("noSMX", {string.sub(s, 3, 8)}) end
-                    getObjectFromGUID(string.sub(s, 3, 8)).destruct()  end
+                    if getObjectFromGUID("649822") then getObjectFromGUID("649822").call("noSMX", {g}) end
+                    piece.destruct()
+                end
             end
-            s = string.sub(s, string.find(s, string.char(13)..string.char(10))+2)
         end
-        getObjectFromGUID(bb).destruct()  bb = nil  btnGetSod()
+        bag.destruct()  bb = nil  btnGetSod()
     end
 end
 
@@ -165,7 +178,13 @@ function onCollisionEnter(c)
         end  ct = 1  zz = 0
         bb = c.collision_object.getGUID()  c.collision_object.lock()  c.collision_object.setName("tras_h")
         c.collision_object.setScale({0, 0, 0})  c.collision_object.setPosition({90, 90, 90})
+        -- Each line of the set data ends in a line break, turned into a comma here.
+        -- Accept Windows (\r\n), Unix (\n) and old Mac (\r) breaks: the data can lose
+        -- its \r (e.g. after a VS Code Save & Play), and then the last rotation
+        -- number ran into the next line ("Error converting ... rotation").
         prs = string.gsub(prs, string.char(13)..string.char(10), string.char(44))
+        prs = string.gsub(prs, string.char(10), string.char(44))
+        prs = string.gsub(prs, string.char(13), string.char(44))
         if string.sub(prs, string.len(prs)) != "," then prs = prs.."," end
         while v[ct] do
             local t = {}  t.guid = v[ct].guid  t.position = {0, ct*2, 0}

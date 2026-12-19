@@ -54,6 +54,23 @@ function onLoad()
     InitUIState();
     InitMenuLayers();
     MountUI();
+    -- One frame later, so every other object (e.g. the strategies told about the
+    -- deployment) has finished loading too.
+    Wait.frames(ShowDeploymentOnLoad, 1)
+end
+
+-- The deployment overlay is shown by default. The overlay object remembers which
+-- deployment (its state, 1-4) and rotation it was saved with, so show that one:
+-- a fresh mod load shows Corner, and a saved game comes back the way it was.
+-- This also puts the right numbers back into UIState, which isn't saved.
+function ShowDeploymentOnLoad()
+    FindDeploymentOverlay();
+    if DeploymentOverlay == nil then print("Menu Manager: deployment overlay not found in this save."); return; end
+    local mode = DeploymentOverlay.getStateId()
+    if mode < 1 or mode > 4 then mode = 1 end
+    -- getRotation gives e.g. 89.99998; round it to the nearest quarter turn (0-3).
+    UIState.deployment.rotation = math.floor(DeploymentOverlay.getRotation().y / 90 + 0.5) % 4
+    ChangeModeDeployment(mode)
 end
 
 -- Append this manager's UI to the Global UI instead of replacing it,
@@ -225,22 +242,37 @@ end
 
 ------------ DEPLOYMENT ----------------------
 
--- Height of the overlay's centre. 0.81 sat just under the mat board.
-local OVERLAY_HEIGHT = 0.86
--- Zone colours. If they end up on the wrong players' sides, swap these two lines.
-local ZONE_COLOUR_POSITIVE = {r = 0.856, g = 0.100, b = 0.094} -- Red
-local ZONE_COLOUR_NEGATIVE = {r = 0.118, g = 0.530, b = 1.000} -- Blue
-local ZONE_ALPHA = 0.5        -- deployment zone opacity (0 = invisible, 1 = solid)
+-- The deployment overlay is shown as an IMAGE on a flat square model.
+-- The four images are made by assets/Deployment/make_deployment_overlays.py
+-- (red/blue zone 80% + white 6" band 20%, transparent background).
+local DEPLOYMENT_IMAGES = {
+    [1] = "https://steamusercontent-a.akamaihd.net/ugc/10519191572066359435/D82761DF4C67EDD325640E3AC5CBD19D13837815/", -- Corner
+    [2] = "https://steamusercontent-a.akamaihd.net/ugc/10328568181562863203/2B30DFA05E5F578F56777B87D7DB4FA30AB61616/", -- Wedge
+    [3] = "https://steamusercontent-a.akamaihd.net/ugc/12483118625305226995/160988430D0D205A8501417066A226B843E44FF1/", -- Standard
+    [4] = "https://steamusercontent-a.akamaihd.net/ugc/18113240986690466967/594C259D3D60C6C51F12D272523D070A92724A8C/", -- Flank
+}
+-- A flat 2 x 2 square (corners at -1..1), image top along +z.
+-- This copy is hosted by the Breachside mod; assets/Deployment/Plane.obj is
+-- the same shape if you'd rather upload and use your own.
+local DEPLOYMENT_PLANE_MESH = "https://steamusercontent-a.akamaihd.net/ugc/1755816788596222432/B98F25BCE5E74E8985D8E448501F7AD53178475E/"
+local DEPLOYMENT_IMAGE_NAME = "Deployment Overlay Image" -- how we find it again
+-- Height of the image. 0.86 was under the map; Breachside's overlay uses 0.95.
+-- If it's still hidden, raise this a little more (e.g. 1.0).
+local OVERLAY_HEIGHT = 0.95
+local IMAGE_HALF_SIZE = 18    -- plane is 2 wide, so scale 18 = 36" board
+-- The images put Red where local z - x > 0. Red/Blue were swapped since, so
+-- turn the image half way round (every deployment is symmetric, so turning
+-- it 180 degrees just swaps the colours). Set to 0 to swap them back.
+local IMAGE_ROTATION_OFFSET = 180
+-- Just under 1 so TTS draws the model with transparency (the see-through
+-- parts of the image need that). The image itself sets each area's opacity.
+local IMAGE_TINT_ALPHA = 0.99
+-- Matte surface, so the table's light doesn't glare off it.
+-- TTS materials: 0 plastic (shiny), 1 wood, 2 metal, 3 cardboard (matte).
+local IMAGE_MATERIAL = 3
 
--- Corner deployment. Its zones are custom models; every other zone piece
--- sits at local height ZONE_LOCAL_Y on the overlay, the corner ones sat lower.
-local ZONE_LOCAL_Y = -0.0364
--- The model the Corner zones should use. This is the ORIGINAL outline arc.
--- (A filled quarter-circle was tried and reverted on 2026-11-30; its model was
--- https://steamusercontent-a.akamaihd.net/ugc/14157263414398709305/A1E7BC2806C2FEB5C7D56A0B70083765633162C9
--- built from assets/Deployment/CornerDeploymentFilled.obj.)
--- Any Corner piece using a different model is swapped back to this one.
-local CORNER_MESH = "https://steamusercontent-a.akamaihd.net/ugc/12505151524159744930/4E59C3821404969F1B276B77A399807620538DBB/"
+local DeploymentImage = nil   -- the image object, once found or spawned
+local deploymentImageSpawning = false
 
 function FindDeploymentOverlay()
 if DeploymentOverlay == nil then
@@ -272,121 +304,247 @@ end
 -- stateId nil (top-right screen button): cycle to the next one
 -- (Corner -> Wedge -> Standard -> Flank -> hidden -> Corner ...).
 function ChangeModeDeployment(stateId)
-FindDeploymentOverlay();
-if DeploymentOverlay == nil then print("Menu Manager: deployment overlay not found in this save."); return; end
 if stateId == nil then
     UIState.deployment.mode = (UIState.deployment.mode + 1) % 5;
 else
     UIState.deployment.mode = stateId;
 end
 tellStratsDeployment(UIState.deployment.mode)
-if UIState.deployment.mode == 0 then
-    --DeploymentOverlay.setScale(Vector(0.1,1,0.1))
+UpdateBlockOverlay()
+ShowDeploymentImage()
+ShowDeploymentWalls()
+if UIState.deployment.mode ~= 0 then
+    print('Deployment set to "' .. StateToDeployment( UIState.deployment.mode) .. '"');
+end
+end
+
+function RotateDeployment()
+UIState.deployment.rotation = (UIState.deployment.rotation +1)%4;
+UpdateBlockOverlay()
+ShowDeploymentImage()
+ShowDeploymentWalls()
+end
+
+-- The old overlay made of blocks. It's no longer shown (always kept under the
+-- table), but it still follows the deployment and rotation, because strategy
+-- scripts such as Informants look it up to read the rotation.
+function UpdateBlockOverlay()
+    FindDeploymentOverlay();
+    if DeploymentOverlay == nil then return end
     DeploymentOverlay.setPosition(Vector(0,-10,0))
-else
-    --DeploymentOverlay.setScale(Vector(0.5,1,0.5));
-    --log(DeploymentOverlay.getScale())
-    DeploymentOverlay.setPosition(Vector(0,OVERLAY_HEIGHT,0))
     DeploymentOverlay.setRotation(Vector(0, UIState.deployment.rotation * 90,0));
+    local mode = UIState.deployment.mode
     -- setState swaps in a different object (new GUID). It returns nil when the
     -- overlay is already in that state, so only replace our reference if we got one.
-    if DeploymentOverlay.getStateId() ~= UIState.deployment.mode then
-        local newObj = DeploymentOverlay.setState(UIState.deployment.mode);
-        if newObj ~= nil then DeploymentOverlay = newObj end
-    end
-    print('Deployment set to "' .. StateToDeployment( UIState.deployment.mode) .. '"');
-    -- The new state object is spawned this frame; re-apply its place one frame
-    -- later in case it came in with the stored state's old transform.
-    Wait.frames(ShowDeploymentOverlay, 1)
-end
-end
-
-function ShowDeploymentOverlay()
-    FindDeploymentOverlay();
-    if DeploymentOverlay == nil then print("Menu Manager: overlay vanished after setState."); return; end
-    DeploymentOverlay.setPosition(Vector(0,OVERLAY_HEIGHT,0))
-    DeploymentOverlay.setRotation(Vector(0, UIState.deployment.rotation * 90,0));
-    ColourDeploymentZones()
-end
-
--- Tint one deployment zone red and the other blue, at ZONE_ALPHA.
--- Attached pieces can't be tinted while attached, so we
--- detach them, tint, and re-attach (they stay exactly where they are).
--- Side test uses the overlay's LOCAL coordinates, so the colours rotate
--- with the overlay. In every state the two zones sit either side of the
--- line z = x; the thin centre line sits on it and is left untouched.
-function ColourDeploymentZones()
-    local overlay = DeploymentOverlay
-    if overlay == nil or #overlay.getAttachments() == 0 then return end
-    local pieces = overlay.removeAttachments()
-    for _, piece in ipairs(pieces) do
-        if piece.getName() == "Deployment Buffer" then
-            -- Cleanup: remove 6" buffers left over from the reverted experiment.
-            piece.destruct()
-        else
-            local p = overlay.positionToLocal(piece.getPosition())
-            local side = p.z - p.x
-            if math.abs(side) > 0.5 then
-                local base = (side > 0) and ZONE_COLOUR_POSITIVE or ZONE_COLOUR_NEGATIVE
-                local colour = Color(base.r, base.g, base.b, ZONE_ALPHA)
-                if piece.name == "Custom_Model" then
-                    piece = FixCornerPiece(overlay, piece, colour)
-                end
-                if piece ~= nil then TintWithAttachments(piece, colour) end
-            end
-            if piece ~= nil then overlay.addAttachment(piece) end
+    if mode ~= 0 and DeploymentOverlay.getStateId() ~= mode then
+        local newObj = DeploymentOverlay.setState(mode);
+        if newObj ~= nil then
+            DeploymentOverlay = newObj
+            newObj.setPosition(Vector(0,-10,0))
+            newObj.setRotation(Vector(0, UIState.deployment.rotation * 90,0));
         end
     end
 end
 
--- Corner zones only (the only custom models on the overlay):
--- 1. Lift to the same height as the other deployments' zones.
--- 2. If this piece uses a model other than CORNER_MESH, respawn it with
---    CORNER_MESH. Returns nil in that case, because the replacement attaches
---    itself once it has spawned.
--- Both changes are saved with the overlay, so this is effectively one-off.
-function FixCornerPiece(overlay, piece, colour)
-    local pos = piece.getPosition()
-    local lifted = overlay.positionToWorld(Vector(0, ZONE_LOCAL_Y, 0)).y
-    piece.setPosition(Vector(pos.x, lifted, pos.z))
+------------ DEPLOYMENT IMAGE ----------------
 
-    if CORNER_MESH == "" or piece.getCustomObject().mesh == CORNER_MESH then
-        return piece
+-- Find the image object: the one we remember, or else search the table by name
+-- (after a reload our remembered reference is gone, but the object was saved).
+function FindDeploymentImage()
+    -- (In TTS a deleted object compares equal to nil, so this also catches that.)
+    if DeploymentImage ~= nil then return DeploymentImage end
+    for _, obj in ipairs(getAllObjects()) do
+        if obj.getName() == DEPLOYMENT_IMAGE_NAME then
+            if DeploymentImage == nil then DeploymentImage = obj else obj.destruct() end
+        end
     end
-    local data = piece.getData()
-    data.CustomMesh.MeshURL = CORNER_MESH
-    data.Transform.posY = lifted
-    data.ColorDiffuse = { r = colour.r, g = colour.g, b = colour.b, a = colour.a }
-    data.Locked = true
-    piece.destruct()
-    spawnObjectData({
-        data = data,
-        callback_function = function(obj)
-            obj.setLock(true)
-            if overlay ~= nil then overlay.addAttachment(obj) else obj.destruct() end
+    return DeploymentImage
+end
+
+-- Put the image where it belongs, turned with the deployment, and make sure
+-- nobody can pick it up or click it (so clicks reach the models underneath).
+function PlaceDeploymentImage(img)
+    local hidden = UIState.deployment.mode == 0
+    img.setLock(true)
+    img.interactable = false
+    img.setScale(Vector(IMAGE_HALF_SIZE, 1, IMAGE_HALF_SIZE))
+    img.setPosition(Vector(0, hidden and -10 or OVERLAY_HEIGHT, 0))
+    img.setRotation(Vector(0, UIState.deployment.rotation * 90 + IMAGE_ROTATION_OFFSET, 0))
+end
+
+-- Show the image for the current deployment (or hide it for "none").
+function ShowDeploymentImage()
+    if deploymentImageSpawning then return end  -- the spawn callback calls us again
+    local url = DEPLOYMENT_IMAGES[UIState.deployment.mode]
+    local img = FindDeploymentImage()
+
+    if img == nil then
+        if url ~= nil then SpawnDeploymentImage(url) end
+        return
+    end
+    -- Changing a model's image or material only takes effect after reload(), which
+    -- swaps in a fresh copy of the object, so we keep the reference it returns.
+    -- (The material check converts overlays saved while it was still plastic.)
+    local custom = img.getCustomObject()
+    if url ~= nil and (custom.diffuse ~= url or custom.material ~= IMAGE_MATERIAL) then
+        img.setCustomObject({ diffuse = url, material = IMAGE_MATERIAL, specular_intensity = 0 })
+        img = img.reload()
+        DeploymentImage = img
+    end
+    PlaceDeploymentImage(img)
+end
+
+function SpawnDeploymentImage(url)
+    deploymentImageSpawning = true
+    local obj = spawnObject({
+        type = "Custom_Model",
+        position = Vector(0, OVERLAY_HEIGHT, 0),
+        rotation = Vector(0, UIState.deployment.rotation * 90 + IMAGE_ROTATION_OFFSET, 0),
+        scale = Vector(IMAGE_HALF_SIZE, 1, IMAGE_HALF_SIZE),
+        sound = false,
+        callback_function = function(o)
+            deploymentImageSpawning = false
+            o.setName(DEPLOYMENT_IMAGE_NAME)
+            o.setColorTint(Color(1, 1, 1, IMAGE_TINT_ALPHA))
+            DeploymentImage = o
+            ShowDeploymentImage() -- in case the deployment changed while spawning
         end,
     })
-    return nil
+    -- The model's files have to be given straight after spawnObject.
+    obj.setCustomObject({
+        mesh = DEPLOYMENT_PLANE_MESH,
+        diffuse = url,
+        type = 0,          -- generic
+        material = IMAGE_MATERIAL,
+        specular_intensity = 0, -- no highlights
+        cast_shadows = false,
+    })
+    obj.setLock(true)
 end
 
--- Tint a piece AND anything attached to it (and anything attached to those...).
--- Needed for Flank: each zone is a big rectangle with a smaller rectangle
--- attached to it, so the small one is an attachment of an attachment.
-function TintWithAttachments(piece, colour)
-    piece.setColorTint(colour)
-    if #piece.getAttachments() == 0 then return end
-    local children = piece.removeAttachments()
-    for _, child in ipairs(children) do
-        TintWithAttachments(child, colour)
-        piece.addAttachment(child)
+------------ DEPLOYMENT WALLS ----------------
+-- See-through coloured walls standing on the inner edges of each deployment
+-- zone, so the zone is still visible when terrain covers the floor image.
+-- Each wall is the same flat 2 x 2 square as the image, stood on its edge,
+-- with no collider (like the model auras), so models move straight through.
+
+-- Aura rings reach 1.88" above a model's centre, so walls go a bit higher.
+local WALL_HEIGHT = 2.2       -- inches above the mat
+local WALL_ALPHA = 0.45       -- 0 = invisible, 1 = solid
+local WALL_NAME = "Deployment Wall"
+-- No-collision model (the same one the aura rings use).
+local NULL_COLLIDER = "https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/utility/null_COL.obj"
+-- TTS player colours. These name the colour in the IMAGE; the walls are turned
+-- with the image, so each wall ends up the same colour as the zone it edges.
+local WALL_RED  = {r = 218/255, g = 26/255,  b = 24/255}  -- #DA1A18
+local WALL_BLUE = {r = 30/255,  g = 135/255, b = 255/255} -- #1E87FF
+
+local DeploymentWalls = {}    -- walls this script has spawned
+
+-- The inner edges of the RED zone in each image, as lists of corner points
+-- (x, z in inches from the board centre, image up = +z). These match the
+-- shapes in assets/Deployment/make_deployment_overlays.py. Blue's edges are
+-- the same turned 180 degrees. Board edges are left out on purpose.
+local function CornerArc()
+    local points, steps = {}, 12      -- 12 straight pieces make a smooth curve
+    for i = 0, steps do
+        local a = math.rad(90 * i / steps)
+        table.insert(points, {-18 + 12 * math.cos(a), 18 - 12 * math.sin(a)})
+    end
+    return points
+end
+local ZONE_EDGES = {
+    [1] = CornerArc(),                                           -- Corner
+    [2] = { {-18, 18}, {0, 6}, {18, 18} },                       -- Wedge
+    [3] = { {-18, 10}, {18, 10} },                               -- Standard
+    [4] = { {0, 18}, {0, 9}, {-9, 9}, {-9, 0}, {-18, 0} },       -- Flank
+}
+
+-- Turn a point by `degrees` about the board centre, the way TTS turns an
+-- object with that Y rotation (+90 sends +z to +x).
+local function TurnPoint(p, degrees)
+    local a = math.rad(degrees)
+    return p[1] * math.cos(a) + p[2] * math.sin(a), -p[1] * math.sin(a) + p[2] * math.cos(a)
+end
+
+function ClearDeploymentWalls()
+    for _, wall in ipairs(DeploymentWalls) do
+        if wall ~= nil then wall.destruct() end
+    end
+    DeploymentWalls = {}
+    -- Walls saved with the game (from before a reload) are found by name.
+    for _, obj in ipairs(getAllObjects()) do
+        if obj.getName() == WALL_NAME then obj.destruct() end
     end
 end
 
-function RotateDeployment()
-FindDeploymentOverlay();
-if DeploymentOverlay == nil then print("Menu Manager: deployment overlay not found in this save."); return; end
-UIState.deployment.rotation = (UIState.deployment.rotation +1)%4;
-DeploymentOverlay.setRotation(Vector(0, UIState.deployment.rotation * 90,0));
+function ShowDeploymentWalls()
+    ClearDeploymentWalls()
+    local edges = ZONE_EDGES[UIState.deployment.mode]
+    if edges == nil then return end   -- "hidden": no walls
+    -- Same turn as the image, so the walls line up with it.
+    local turn = UIState.deployment.rotation * 90 + IMAGE_ROTATION_OFFSET
+    for _, side in ipairs({ {flip = 1, colour = WALL_RED}, {flip = -1, colour = WALL_BLUE} }) do
+        for i = 1, #edges - 1 do
+            -- x is negated because TTS (Unity) flips x when it loads an .obj
+            -- model, so the image is drawn mirrored left-to-right on the plane.
+            local a = {-edges[i][1] * side.flip, edges[i][2] * side.flip}
+            local b = {-edges[i + 1][1] * side.flip, edges[i + 1][2] * side.flip}
+            local ax, az = TurnPoint(a, turn)
+            local bx, bz = TurnPoint(b, turn)
+            SpawnWall(ax, az, bx, bz, side.colour)
+        end
+    end
+end
+
+-- One wall from (ax, az) to (bx, bz).
+function SpawnWall(ax, az, bx, bz, colour)
+    local dx, dz = bx - ax, bz - az
+    local length = math.sqrt(dx * dx + dz * dz)
+    -- Which way the wall faces: TTS's Y rotation that points the square's
+    -- x side along the wall. (Rotation X = 90 stands the square up on edge.)
+    local yaw = math.deg(math.atan2(-dz, dx))
+    local wall = spawnObject({
+        type = "Custom_Model",
+        position = Vector((ax + bx) / 2, OVERLAY_HEIGHT + WALL_HEIGHT / 2, (az + bz) / 2),
+        rotation = Vector(90, yaw, 0),
+        -- The square is 2 x 2, so scale = half the size wanted.
+        scale = Vector(length / 2, 1, WALL_HEIGHT / 2),
+        sound = false,
+        callback_function = function(o)
+            o.setName(WALL_NAME)
+            o.setLock(true)
+            o.interactable = false
+            o.setColorTint(Color(colour.r, colour.g, colour.b, WALL_ALPHA))
+            disableWallCollider(o)
+            Wait.condition(function() disableWallCollider(o) end,
+                function() return o == nil or not o.loading_custom end)
+        end,
+    })
+    wall.setCustomObject({
+        mesh = DEPLOYMENT_PLANE_MESH,
+        collider = NULL_COLLIDER,
+        type = 0,
+        material = 3,          -- cardboard: matte, no shine (same as auras)
+        cast_shadows = false,
+    })
+    wall.setLock(true)
+    table.insert(DeploymentWalls, wall)
+end
+
+function disableWallCollider(obj)
+    if obj == nil then return end
+    local collider = obj.getComponent('BoxCollider') or obj.getComponent('MeshCollider')
+    if collider ~= nil then collider.set('enabled', false) end
+end
+
+-- For other objects (e.g. the Informants strategy): which deployment is showing and
+-- how far it is turned, as whole numbers, without reading the overlay object.
+--   mode:     0 hidden, 1 Corner, 2 Wedge, 3 Standard, 4 Flank
+--   rotation: quarter turns, 0-3 (0, 90, 180, 270 degrees)
+-- Returns a copy, so callers can't change Menu Manager's own state.
+function GetDeployment()
+    return { mode = UIState.deployment.mode, rotation = UIState.deployment.rotation }
 end
 
 ------------- UI SETUP -----------------------

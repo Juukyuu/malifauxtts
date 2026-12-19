@@ -14,11 +14,11 @@
 -- How clearing works:
 --   It reuses the model's existing ModifyCondition, so no model or stat card
 --   script needs to change (old models in bags keep working):
---   ModifyCondition({name="Activated", amount=-1}) lowers the flag by 1 and
---   never goes below 0, so it always ends at 0 ("not activated").
---   Only models that are actually activated are touched, so chat isn't flooded
---   with "Activated 0->0" lines. We find out by reading each model's saved
---   state (obj.script_state), which TTS fills by calling the model's onSave().
+--   ModifyCondition({name="Activated", amount=-1000}) lowers the flag and never
+--   goes below 0, so it always ends at 0 ("not activated").
+--   Every model is cleared, activated or not. Don't skip models by reading
+--   obj.script_state: it holds the last SAVED state, so a model flagged since
+--   then still looks unactivated and gets missed.
 --
 -- Wiring (in Global.lua):
 --   require("baseMod/ActivationReset")   at the top
@@ -40,33 +40,25 @@ local UNITS_PER_INCH    = 500                 -- button width/height units per i
 local BUTTON_FONT_COLOR = {1, 1, 1}
 local BUTTON_COLOR      = {0, 0, 0, 0}        -- fully transparent
 local BUTTON_HOVER      = {1, 0.35, 0.12, 0.35} -- orange glow on hover
-local BUTTON_PRESS      = {1, 0.35, 0.12, 0.7}
+local BUTTON_PRESS      = {1, 0.35, 3, 0.7}
 
 ------------- CLEARING ---------------------
 
--- Returns true/false if we can read the model's Activated flag, or nil if we can't.
-local function isActivated(obj)
-    local ok, saved = pcall(function() return JSON.decode(obj.script_state) end)
-    if not ok or type(saved) ~= "table" then return nil end
-    local extras = saved.state and saved.state.extras
-    if type(extras) ~= "table" or extras.Activated == nil then return nil end
-    return extras.Activated > 0
-end
-
--- Clears Activated on every matching object. Returns how many were cleared.
+-- Clears Activated on every matching object.
+-- Returns how many models were cleared, and how many failed.
 function ActivationReset_ClearAll()
-    local cleared = 0
+    local cleared, failed = 0, 0
     for _, obj in ipairs(getObjects()) do
         local class = obj.getVar("RSS_Class")
         if class ~= nil and RESET_CLASSES[class] then
-            -- nil = couldn't read the state: clear it anyway, to be safe.
-            if isActivated(obj) ~= false then
-                obj.call("ModifyCondition", { name = "Activated", amount = -1 })
-                cleared = cleared + 1
-            end
+            -- pcall: if one model's script breaks, still clear the others.
+            local ok = pcall(function()
+                obj.call("ModifyCondition", { name = "Activated", amount = -1000 })
+            end)
+            if ok then cleared = cleared + 1 else failed = failed + 1 end
         end
     end
-    return cleared
+    return cleared, failed
 end
 
 -- Click handler for the button. Object buttons pass (object, colour, alt_click).
@@ -75,10 +67,13 @@ function ActivationReset_OnButton(obj, playerColor, altClick)
         broadcastToColor("Only Red, Blue or Black can clear activations.", playerColor, HINT_TINT)
         return
     end
-    local cleared = ActivationReset_ClearAll()
+    local cleared, failed = ActivationReset_ClearAll()
     local name = Player[playerColor].steam_name or playerColor
-    printToAll(name .. " (" .. playerColor .. ") cleared activations on "
-        .. cleared .. " model" .. (cleared == 1 and "" or "s") .. ".", stringColorToRGB(playerColor))
+    printToAll(name .. " (" .. playerColor .. ") cleared activations. Models reset: "
+        .. cleared .. ".", stringColorToRGB(playerColor))
+    if failed > 0 then
+        printToAll("Clear Activations: " .. failed .. " model(s) could not be reset.", HINT_TINT)
+    end
 end
 
 ------------- THE BUTTON ---------------------

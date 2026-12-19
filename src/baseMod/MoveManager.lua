@@ -8,6 +8,7 @@ local MenuManagerGUID = "15fc7f";
 	function onLoad()
 		MenuManager = getObjectFromGUID(MenuManagerGUID);
 		InitMoveState()
+		removeLeftoverHelpers()
 	end
 
 ------------ STATE INITIALIZATION ------------------
@@ -146,7 +147,6 @@ end
 				end
 				MoveState[color].destination.y  = hits[index].point.y;
 
-				MoveState[color].move_obj.setVar('lock',true)
 				MoveState[color].move_obj.setPosition(MoveState[color].destination);
 				MoveState[color].moveSteps[#MoveState[color].moveSteps+1] = {pos = MoveState[color].destination, shadow = MoveState[color].move_obj};
 				MoveState[color].move_obj = nil;	
@@ -188,16 +188,20 @@ end
 		MoveState[color].active = false;
 		MoveState[color].moving = false;
 		MoveState[color].free_moving = false;
-		MoveState[color].object_target.call("AuraResetFollow");
+		if MoveState[color].object_target ~= nil then -- nil if the model was deleted mid-move
+			MoveState[color].object_target.call("AuraResetFollow");
+		end
 		MoveState[color].object_target = nil;
 		MoveState[color].object_target_guid = '-1';
 
 		if MoveState[color].move_obj ~= nil then
 			MoveState[color].move_obj.destruct();
+			MoveState[color].move_obj = nil;
 		end
 
 		if MoveState[color].mouse_obj ~= nil then
 			MoveState[color].mouse_obj.destruct();
+			MoveState[color].mouse_obj = nil;
 		end
 		for key,step in pairs(MoveState[color].moveSteps) do
 			if (step.shadow ~= nil) then
@@ -220,154 +224,38 @@ end
 		MoveState[color].currentMoveCenterY = previous_pos.y;
 		MoveState[color].currentMoveCenterZ = previous_pos.z;
 		MoveState[color].distanceLeft = distDiff;
-
-		if MoveState[color].move_obj ~= nil then
-			MoveState[color].move_obj.setVar('centerX',MoveState[color].currentMoveCenterX)
-			MoveState[color].move_obj.setVar('centerY',MoveState[color].currentMoveCenterY)
-			MoveState[color].move_obj.setVar('centerZ',MoveState[color].currentMoveCenterZ)
-			MoveState[color].move_obj.setVar('range',MoveState[color].free_moving and 200 or MoveState[color].distanceLeft)
-			MoveState[color].move_obj.setVar('maxRange',MoveState[color].free_moving and 200 or MoveState[color].moveRange)
-		end
 	end
 
 
 ----------- OBJECT SPAWNER --------------------------
 
-	function spawnMoveShadow(color,free)
-		local bound = MoveState[color].object_target.getBoundsNormalized();
-		
-		local objectScale = MoveState[color].object_target.getScale().x;
-		--local a=(state.base.size/50) * 2;
-		local me = MoveState[color].object_target
-		local clr = MoveState[color].object_target.getColorTint()
-		--PrintTable(bound.size,"bound");
-		clr.a = 0.5;
+	-- Two helper objects exist during a move:
+	--   move_obj  : the see-through preview, with the distance text and trail
+	--   mouse_obj : an invisible click catcher that stays under the pointer
+	-- The helpers carry NO script of their own. TTS 2.0 restricts scripts that
+	-- write code onto other objects, and without their code the preview froze
+	-- and clicks did nothing. This script moves them from its own onUpdate, and
+	-- the click catcher's panel calls OnMoveClick here.
 
-			MoveState[color].move_obj=spawnObject({
+	local HELPER_MESH     = 'https://steamusercontent-a.akamaihd.net/ugc/922542758751649800/E140136A8F24712A0CE7E63CF05809EE5140A8B7/'
+	local HELPER_COLLIDER = 'https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/utility/null_COL.obj'
+	local HELPER_MEMO     = 'MoveManagerHelper'  -- marks helpers, so leftovers can be deleted on load
+	local UI_SETTLE_FRAMES     = 3   -- frames to wait after giving the preview its UI before changing it
+	local CLICKER_EVERY_FRAMES = 10  -- how often the click catcher catches up with the pointer
+
+	-- Spawns a helper: no physics, can't be picked up, can't be collided with.
+	-- onReady(obj) runs once its model has loaded (not if it was deleted first).
+	function spawnHelper(position, scale, tint, onReady)
+		local obj = spawnObject({
 			type='custom_model',
-			position=MoveState[color].currentMoveCenter,
+			position=position,
 			rotation=Vector(0,0,0),
-			scale={bound.size.x,15,bound.size.z},
-			mass=0,
-			use_gravity=false,
+			scale=scale,
 			sound=false,
 			snap_to_grid=false,
 			callback_function=function(b)
-				MoveState[color].object_target.call("AuraFollowObject",{obj = b});
-				
-				b.setColorTint(clr)
-				b.setVar('model',MoveState[color].object_target)
-				
-				b.setVar('movingPlayer',MoveState[color].movingPlayer)
-				b.setVar('centerX',MoveState[color].currentMoveCenterX)
-				b.setVar('centerY',MoveState[color].currentMoveCenterY)
-				b.setVar('centerZ',MoveState[color].currentMoveCenterZ)
-				b.setVar('range',free and 200 or MoveState[color].distanceLeft)
-				b.setVar('maxRange',free and 200 or MoveState[color].moveRange)
-				b.setVar('lock',false)
-				
-
-				b.setLuaScript([[
-					local lastPointer = Vector(0,0,0);
-					local UIinit = 2
-					local clock = 5;
-		
-					function onLoad() 
-						(self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false)
-						Wait.condition(
-							function() 
-								(self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false) 
-								self.UI.setXmlTable({DirectionFeedBack()})
-								
-							end, 
-							function() 
-								return not(self.loading_custom) 
-							end
-						) 
-					end 
-					function onUpdate() 
-						
-							if (model ~= nil and movingPlayer ~= nil) then 
-								
-								if lock == false and movingPlayer.getPointerPosition():distance(lastPointer) and UIinit < 0 then
-									lastPointer = movingPlayer.getPointerPosition()
-									local center = Vector(centerX,centerY,centerZ);
-									local horizontalPointer = lastPointer:copy();
-									horizontalPointer.y = centerY;
-									local destination = center:copy():moveTowards(horizontalPointer,range)
-								
-									self.setPosition(destination)
-									local angle = math.atan2(destination.z - center.z, center.x-destination.x  ) * 180 / math.pi  + 90;
-									self.setRotation({x=0,y=angle,z=0})
-									
-									if (clock < 0) then
-										clock = 1;
-										local zDist = destination.z - center.z;
-										local xDist = center.x - destination.x ;
-										local distance = math.sqrt(zDist* zDist + xDist * xDist)
-										if ]].. (not free and 'true' or 'false') .. [[ then
-											self.UI.setAttribute('move_trail','height',distance * 100/ ]]..bound.size.x..[[ )
-										end
-										self.UI.setAttribute('current_mov_dist','text',(math.floor((maxRange - range + distance + 0.04)*10)/10) .. '¨' )
-									else
-										clock = clock -1;
-									end
-									
-								else
-									UIinit = UIinit -1
-								end
-							else
-								self.destruct() 
-							end 
-
-						
-					end
-									
-					function DirectionFeedBack()
-						local ui_direction = { 
-							tag='Panel', 
-							attributes={
-								childForceExpandHeight='false',
-								position='0 0 -10',
-								rotation='0 0 0',
-								scale='1 1 1',
-								height=0,
-								color='#aaaa3355',
-								width=0
-							},
-							children={
-								{
-									tag='Panel',
-									attributes={
-										id='move_trail',
-										rectAlignment='LowerCenter',
-										height='50',
-										width='100',
-										spacing='5',
-										color='#aaaa3355',
-									}
-								},
-								{
-									tag='text',
-									attributes={
-										id='current_mov_dist',
-										height='30',
-										width='70', 
-										rectAlignment='MiddleCenter',
-										text='¨', 
-										offsetXY='0 0 0',
-										rotation='0 0 180',
-										color='#22ee22',
-										fontSize='20',
-										outline='#000000',
-									}
-								}
-							}
-						}
-						return ui_direction;
-					end
-			
-				]])
+				b.setColorTint(tint)
+				b.memo = HELPER_MEMO
 				b.getComponent('MeshRenderer').set('receiveShadows',false)
 				b.mass=0
 				b.bounciness=0
@@ -376,128 +264,201 @@ end
 				b.use_grid=false
 				b.use_gravity=false
 				b.auto_raise=false
-				b.auto_raise=false
 				b.sticky=false
 				b.interactable=false
+				disableHelperCollider(b)
+				Wait.condition(
+					function()
+						if b == nil or b.isDestroyed() then return end
+						disableHelperCollider(b)
+						onReady(b)
+					end,
+					function() return b == nil or b.isDestroyed() or not b.loading_custom end
+				)
 			end
 		})
-		MoveState[color].move_obj.setCustomObject({
-			-- mesh='https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/components/arcs/round0.obj',
-			mesh='https://steamusercontent-a.akamaihd.net/ugc/922542758751649800/E140136A8F24712A0CE7E63CF05809EE5140A8B7/',
-			collider='https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/utility/null_COL.obj',
+		obj.setCustomObject({
+			mesh=HELPER_MESH,
+			collider=HELPER_COLLIDER,
 			material=3,
 			specularIntensity=0,
 			cast_shadows=false
 		})
+		return obj
 	end
 
-	function spawnMouseChaser(color,free)
-		
-		local me = MoveState[color].object_target
-	
-		local clr = MoveState[color].object_target.getColorTint()
-		
-		clr.a = 0;
+	function disableHelperCollider(obj)
+		local collider = obj.getComponent('BoxCollider') or obj.getComponent('MeshCollider')
+		if collider ~= nil then collider.set('enabled',false) end
+	end
 
-			MoveState[color].mouse_obj=spawnObject({
-			type='custom_model',
-			position=MoveState[color].currentMoveCenter,
-			rotation=Vector(0,0,0),
-			scale={1,1,1},
-			mass=0,
-			use_gravity=false,
-			sound=false,
-			snap_to_grid=false,
-			callback_function=function(b)
-				
-				
-				b.setColorTint(clr)
-				
-				b.setVar('moveManager',self)
-				b.setVar('movingPlayer',MoveState[color].movingPlayer)
-				
-				b.setLuaScript([[
-					local lastPointer = Vector(0,0,0);
-					local UIinit = 2
-					local clock = 5
-					function onLoad() 
-						(self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false)
-						Wait.condition(
-							function() 
-								(self.getComponent('BoxCollider') or self.getComponent('MeshCollider')).set('enabled',false) 
-								self.UI.setXmlTable({ClickHolder()})
-								
-							end, 
-							function() 
-								return not(self.loading_custom) 
-							end
-						) 
-					end 
-					function onUpdate() 
-						if (movingPlayer ~= nil) then 
-							if clock < 0 then
-								clock = 10;
-								if movingPlayer.getPointerPosition():distance(lastPointer) > 0.1 then
-									lastPointer = movingPlayer.getPointerPosition()
-									self.setPosition(lastPointer:add(Vector(0,0.3,0)))
-								end
-							else
-								clock = clock -1;
-							end
-						else
-							self.destruct() 
-						end 
-					end
-									
-					function ClickHolder()
-						local ui_click_holder = { 
-							tag='Panel', 
-							attributes={
-								childForceExpandHeight='false',
-								position='0 0 0',
-								rotation='0 0 0',
-								scale='1 1 1',
-								height=200,
-								color='#00000000',
-								width=200,
-								onClick='sendClick',
-								visibility=']]..color..[['
-							}
-						}
-						return ui_click_holder;
-					end
+	-- A game saved in the middle of a move also saves the helpers. Nothing uses
+	-- them after a reload, so delete them.
+	function removeLeftoverHelpers()
+		for _, obj in ipairs(getAllObjects()) do
+			if obj.memo == HELPER_MEMO or isOldHelper(obj) then obj.destruct() end
+		end
+	end
 
-					function sendClick(player,alt_click)
-						if alt_click == '-1' then
-							moveManager.call("AddMoveStep",{color=player.color})
-						else
-							if alt_click == '-2' then
-								moveManager.call("RemoveMoveStep",{color=player.color})
-							end
-						end 
-					end
-				]])
-				b.getComponent('MeshRenderer').set('receiveShadows',false)
-				b.mass=0
-				b.bounciness=0
-				b.drag=0
-				b.use_snap_points=false
-				b.use_grid=false
-				b.use_gravity=false
-				b.auto_raise=false
-				b.auto_raise=false
-				b.sticky=false
-				b.interactable=false
+	-- Helpers made before they had a memo: unnamed, with exactly the helper
+	-- mesh and the empty collider (nothing else in the mod uses that pair).
+	function isOldHelper(obj)
+		if obj.getName() ~= '' or (obj.memo ~= nil and obj.memo ~= '') then return false end
+		local custom = obj.getCustomObject()
+		return custom ~= nil and custom.mesh == HELPER_MESH and custom.collider == HELPER_COLLIDER
+	end
+
+	function spawnMoveShadow(color,free)
+		local state = MoveState[color]
+		local target = state.object_target
+		local bound = target.getBoundsNormalized()
+		local clr = target.getColorTint()
+		clr.a = 0.5
+
+		state.base_width = bound.size.x
+		state.move_ui_ready = false
+		state.move_obj = spawnHelper(state.currentMoveCenter, {bound.size.x,15,bound.size.z}, clr,
+			function(b)
+				b.UI.setXmlTable({DirectionFeedBack()})
+				Wait.frames(function()
+					-- Only if this is still the live preview (not a placed step).
+					if state.move_obj == b then state.move_ui_ready = true end
+				end, UI_SETTLE_FRAMES)
+			end)
+		target.call("AuraFollowObject",{obj = state.move_obj})
+	end
+
+	function spawnMouseChaser(color)
+		local state = MoveState[color]
+		state.mouse_clock = 0
+		state.mouse_obj = spawnHelper(state.currentMoveCenter, {1,1,1}, Color(1,1,1,0),
+			function(b)
+				b.UI.setXmlTable({ClickHolder(color)})
+			end)
+	end
+
+	-- The distance text and the trail on the preview.
+	function DirectionFeedBack()
+		return {
+			tag='Panel',
+			attributes={
+				childForceExpandHeight='false',
+				position='0 0 -10',
+				rotation='0 0 0',
+				scale='1 1 1',
+				height=0,
+				color='#aaaa3355',
+				width=0
+			},
+			children={
+				{
+					tag='Panel',
+					attributes={
+						id='move_trail',
+						rectAlignment='LowerCenter',
+						height='50',
+						width='100',
+						spacing='5',
+						color='#aaaa3355',
+					}
+				},
+				{
+					tag='text',
+					attributes={
+						id='current_mov_dist',
+						height='30',
+						width='70',
+						rectAlignment='MiddleCenter',
+						text='¨',
+						offsetXY='0 0 0',
+						rotation='0 0 180',
+						color='#22ee22',
+						fontSize='20',
+						outline='#000000',
+					}
+				}
+			}
+		}
+	end
+
+	-- The invisible panel that receives the moving player's clicks.
+	function ClickHolder(color)
+		return {
+			tag='Panel',
+			attributes={
+				childForceExpandHeight='false',
+				position='0 0 0',
+				rotation='0 0 0',
+				scale='1 1 1',
+				height=200,
+				color='#00000000',
+				width=200,
+				onClick=self.getGUID() .. '/OnMoveClick', -- "guid/function": call it on this object
+				visibility=color
+			}
+		}
+	end
+
+	-- Click on the click catcher: left adds a step (double click finishes the
+	-- move), right removes the last step or cancels.
+	function OnMoveClick(player,click)
+		local state = MoveState[player.color]
+		if state == nil or state.object_target == nil then return end -- no move going on
+		if click == '-1' then
+			AddMoveStep({color=player.color})
+		elseif click == '-2' then
+			RemoveMoveStep({color=player.color})
+		end
+	end
+
+------------- FOLLOWING THE POINTER -----------------
+
+	function onUpdate()
+		for color, state in pairs(MoveState) do
+			if state.active and state.object_target == nil then
+				clean_move_flow(color) -- the model was deleted mid-move: end the move
+			elseif state.object_target ~= nil and state.movingPlayer ~= nil then
+				local pointer = state.movingPlayer.getPointerPosition()
+				if pointer ~= nil then
+					if state.move_obj ~= nil and state.move_ui_ready then updateMoveShadow(state, pointer) end
+					if state.mouse_obj ~= nil then updateMouseChaser(state, pointer) end
+				end
 			end
-		})
-		MoveState[color].mouse_obj.setCustomObject({
-			-- mesh='https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/components/arcs/round0.obj',
-			mesh='https://steamusercontent-a.akamaihd.net/ugc/922542758751649800/E140136A8F24712A0CE7E63CF05809EE5140A8B7/',
-			collider='https://raw.githubusercontent.com/RobMayer/TTSLibrary/master/utility/null_COL.obj',
-			material=3,
-			specularIntensity=0,
-			cast_shadows=false
-		})
+		end
+	end
+
+	-- Puts the preview at the pointer, no further from the last step than the
+	-- distance left, and shows the total distance moved.
+	function updateMoveShadow(state, pointer)
+		local center = state.currentMoveCenter
+		local range    = state.free_moving and 200 or state.distanceLeft
+		local maxRange = state.free_moving and 200 or state.moveRange
+
+		local destination = Vector(center.x,center.y,center.z):moveTowards(Vector(pointer.x,center.y,pointer.z),range)
+		local xDist = center.x - destination.x
+		local zDist = destination.z - center.z
+		local distance = math.sqrt(xDist*xDist + zDist*zDist)
+
+		state.move_obj.setPosition(destination)
+		state.move_obj.setRotation({x=0, y=math.atan2(zDist,xDist) * 180 / math.pi + 90, z=0})
+
+		-- Only send the text and trail when the shown number changes.
+		local text = (math.floor((maxRange - range + distance + 0.04)*10)/10) .. '¨'
+		if text ~= state.shown_distance or state.shown_on ~= state.move_obj then
+			state.shown_distance = text
+			state.shown_on = state.move_obj
+			if not state.free_moving then
+				state.move_obj.UI.setAttribute('move_trail','height',distance * 100 / state.base_width)
+			end
+			state.move_obj.UI.setAttribute('current_mov_dist','text',text)
+		end
+	end
+
+	function updateMouseChaser(state, pointer)
+		state.mouse_clock = state.mouse_clock - 1
+		if state.mouse_clock > 0 then return end
+		state.mouse_clock = CLICKER_EVERY_FRAMES
+		state.mouse_obj.setPosition(Vector(pointer.x,pointer.y + 0.3,pointer.z))
 	end
 
 	--------------- UTILITY -----------------------------

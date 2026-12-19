@@ -1,11 +1,11 @@
 ------------- CHESS CLOCK ---------------------
 -- A two-player clock that counts UP. Red and Blue each have their own total.
--- Pressing the clock (clicking it, or the "Chess Clock: Press" hotkey)
---   * when stopped: starts the clock for the player who pressed
---   * when running: only the player whose time is running can press,
---                   which passes the clock to the other player
--- The Game Master (Black) can always pass the clock, whoever's time is running.
--- While stopped, Black starts it by clicking the box of the player who should go first.
+-- Pressing the clock (clicking it, or the "Chess Clock: Press" hotkey) can be done by
+-- ANY seated player, whatever their colour (spectators/Grey excluded):
+--   * when running: passes the clock to the player who is waiting
+--   * when stopped: clicking a box starts that box's player; Red/Blue's hotkey
+--                   starts their own time
+-- Pause/Resume and Reset are limited to Red, Blue and the Game Master (Black).
 -- Pause/Resume freezes the running player's time. Reset needs a second click to confirm.
 --
 -- The XML for the clock lives in the Global UI (Global.-1.xml), element IDs:
@@ -21,9 +21,10 @@
 -- Global.lua must call ChessClock_Init(savedData) from its onLoad.
 
 -- Colours for each player's box: dim when waiting, bright when their time is running.
+-- "active" is TTS's own player colour; "idle" is the same colour at half brightness.
 local CLOCK_COLORS = {
-    Red  = { idle = "#8B1A1A", active = "#E03030" },
-    Blue = { idle = "#1A3A8B", active = "#3070F0" },
+    Red  = { idle = "#6D0D0C", active = "#DA1A18" },
+    Blue = { idle = "#0F437F", active = "#1E87FF" },
 }
 
 -- All the clock's changing data in one table, so it's easy to see (and later save).
@@ -46,8 +47,11 @@ local NORMAL_BUTTON_COLOR   = "#444444"
 -- value changes, so checking 5x a second keeps it within 0.2s of exact.
 local CHECK_INTERVAL = 0.2
 
--- The Game Master's seat colour. They can pass the clock for either player.
+-- The Game Master's seat colour. Along with Red and Blue, they can Pause and Reset.
 local GM_COLOR = "Black"
+
+-- Spectators sit as Grey in TTS. They are the only ones who can't press the clock.
+local SPECTATOR_COLOR = "Grey"
 
 -- Which player each clickable box belongs to (XML id -> colour).
 local BOX_OWNERS = {
@@ -125,45 +129,33 @@ end
 --   color:      the seat colour of whoever pressed
 --   clickedBox: "Red"/"Blue" if they clicked a box, nil for the hotkey
 function ChessClock_Press(color, clickedBox)
-    if not ChessClock_CanControl(color) then return end
+    if color == SPECTATOR_COLOR then
+        broadcastToColor("Spectators can't use the chess clock. Take a seat first.", color, HINT_TINT)
+        return
+    end
 
     if clock.paused ~= nil then
         broadcastToColor("The clock is paused. Press Resume to carry on.", color, HINT_TINT)
         return
     end
 
-    if color == GM_COLOR then
-        ChessClock_GMPress(color, clickedBox)
-        return
-    end
-
-    if clock.active == nil then
-        ChessClock_Run(color)                         -- first press: start the presser's time
-    elseif clock.active == color then
-        ChessClock_Run(ChessClock_Other(color))       -- your time is running: pass to opponent
-    else
-        broadcastToColor("It's " .. clock.active .. "'s time. " .. clock.active ..
-            " (or the Game Master) presses the clock to pass it to you.", color, HINT_TINT)
-    end
-end
-
--- The Game Master's rules.
-function ChessClock_GMPress(color, clickedBox)
     if clock.active ~= nil then
-        ChessClock_Run(ChessClock_Other(clock.active)) -- running: pass to whoever is waiting
+        ChessClock_Run(ChessClock_Other(clock.active)) -- running: anyone can pass to whoever is waiting
     elseif clickedBox ~= nil then
         ChessClock_Run(clickedBox)                     -- stopped: start the player whose box was clicked
+    elseif CLOCK_COLORS[color] ~= nil then
+        ChessClock_Run(color)                          -- stopped, Red/Blue hotkey: start their own time
     else
         broadcastToColor("Click the box of the player who should start.", color, HINT_TINT)
     end
 end
 
--- Red, Blue and the Game Master may use the clock; anyone else gets told why not.
+-- Pause and Reset: Red, Blue and the Game Master only; anyone else gets told why not.
 function ChessClock_CanControl(color)
     if color == GM_COLOR or CLOCK_COLORS[color] ~= nil then
         return true
     end
-    broadcastToColor("Only Red, Blue or the Game Master can use the chess clock.", color, HINT_TINT)
+    broadcastToColor("Only Red, Blue or the Game Master can pause or reset the chess clock.", color, HINT_TINT)
     return false
 end
 

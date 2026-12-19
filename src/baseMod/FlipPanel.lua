@@ -62,6 +62,9 @@ VARIABLES.zones = {
 function onLoad(_)
   createUI()
   validateZones()
+  if VARIABLES.validation then
+    Undo_Init()
+  end
 end
 
 --- Validated all zones from constants table.
@@ -275,6 +278,20 @@ function createUI()
             {
               tag = "Button",
               attributes = {
+                id = "undoButton" .. self.getGUID(),
+                text = "UNDO",
+                onClick = "onUndo",
+                fontSize = math.floor(CONSTANTS.fontSize+15),
+                fontColor = CONSTANTS.buttonFontColor,
+                color = CONSTANTS.buttonColor,
+                fontStyle = "bold",
+                minHeight = buttonHeight,
+                minWidth = 540,
+              },
+            },
+            {
+              tag = "Button",
+              attributes = {
                 id = "discardButton" .. self.getGUID(),
                 text = "DISCARD",
                 onClick = "onDiscard",
@@ -283,7 +300,7 @@ function createUI()
                 color = CONSTANTS.buttonColor,
                 fontStyle = "bold",
                 minHeight = buttonHeight,
-                minWidth = 650,
+                minWidth = 540,
               },
             }, 
             {
@@ -297,7 +314,7 @@ function createUI()
                 color = CONSTANTS.buttonColor,
                 fontStyle = "bold",
                 minHeight = buttonHeight,
-                minWidth = 650,
+                minWidth = 540,
               },
             },
             {
@@ -311,7 +328,7 @@ function createUI()
                 color = CONSTANTS.buttonColor,
                 fontStyle = "bold",
                 minHeight = buttonHeight,
-                minWidth = 650,
+                minWidth = 540,
               },
             },           
           }       
@@ -417,6 +434,7 @@ end
 
 --- Manage flipping.
 function onFlip(player, _, id)
+  if player then recordUndo(flipLabel(id)) end
   VARIABLES.player = player
   VARIABLES.modifier = tonumber(id:match("flipButton([+-]?%d+)"..self.getGUID()))
   if VARIABLES.modifier == nil then
@@ -651,6 +669,7 @@ end
 
 --- Discard cards from the conflict and the flip zone.
 function onDiscard(player, _, _)
+  if player then recordUndo("Discard") end
   startAction()
   VARIABLES.finishedDiscard = false
   local discardPosition = VARIABLES.zones.discardZone.getPosition()
@@ -836,6 +855,7 @@ end
 
 --- Transfer cards from discard to deck and shuffles them. 
 function onReshuffle(player, _, _)
+  if player then recordUndo("Reshuffle") end
   startAction()
   VARIABLES.log = "performed: Reshuffle"
   VARIABLES.finishedReshuffle = false
@@ -918,6 +938,7 @@ end
 
 --- Swaps cards between deck and discard.
 function onSwap(player, _, _)
+  if player then recordUndo("Swap") end
   startAction()
   VARIABLES.log = "performed: Swap Deck with Discard"
   local discardOccupants = VARIABLES.zones.discardZone.getObjects()
@@ -1069,6 +1090,7 @@ end
 
 --- Gather all the cards in the deck zone and shuffles them.
 function onResetCards(player, _, _)
+  if player then recordUndo("Reset") end
   startAction()
   VARIABLES.stopLogging = true
   onDiscard()
@@ -1116,59 +1138,47 @@ function onResetCards(player, _, _)
   )
 end
 
-function startAction()
-  self.UI.setAttribute("resetButton" .. self.getGUID(), "color", "#555555")
-  self.UI.setAttribute("resetButton" .. self.getGUID(), "onClick", "")
+--- Every button that is greyed out while an action runs, and the function it calls.
+-- The ids get this panel's GUID appended (e.g. "flipButton-3d224ab").
+ACTION_BUTTONS = {
+  { id = "resetButton",     fn = "onResetCards" },
+  { id = "flipButton-3",    fn = "onFlip" },
+  { id = "flipButton-2",    fn = "onFlip" },
+  { id = "flipButton-1",    fn = "onFlip" },
+  { id = "flipButton0",     fn = "onFlip" },
+  { id = "flipButton1",     fn = "onFlip" },
+  { id = "flipButton2",     fn = "onFlip" },
+  { id = "flipButton3",     fn = "onFlip" },
+  { id = "discardButton",   fn = "onDiscard" },
+  { id = "reshuffleButton", fn = "onReshuffle" },
+  { id = "swapButton",      fn = "onSwap" },
+  { id = "undoButton",      fn = "onUndo" },
+}
+DISABLED_BUTTON_COLOR = "#555555"
 
-  self.UI.setAttribute("flipButton-3" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton-3" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton-2" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton-2" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton-1" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton-1" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton0" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton0" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton1" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton1" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton2" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton2" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("flipButton3" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("flipButton3" .. self.getGUID(), "onClick", "")
-  
-  self.UI.setAttribute("discardButton" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("discardButton" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("reshuffleButton" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("reshuffleButton" .. self.getGUID(), "onClick", "")
-  self.UI.setAttribute("swapButton" .. self.getGUID(), "color", "#555555") 
-  self.UI.setAttribute("swapButton" .. self.getGUID(), "onClick", "")
+--- Greys out (enabled = false) or restores (enabled = true) every action button,
+-- both on the panel itself (self.UI) and on its floating screen copy (UI, the
+-- Global UI defined in Global.xml). The floating buttons use the same ids, and
+-- call this object's functions as "<guid>/<function>".
+function setActionButtonsEnabled(enabled)
+  local guid = self.getGUID()
+  local color = enabled and CONSTANTS.buttonColor or DISABLED_BUTTON_COLOR
+  for _, button in ipairs(ACTION_BUTTONS) do
+    local id = button.id .. guid
+    self.UI.setAttribute(id, "color", color)
+    self.UI.setAttribute(id, "onClick", enabled and button.fn or "")
+    UI.setAttribute(id, "color", color)
+    UI.setAttribute(id, "onClick", enabled and (guid .. "/" .. button.fn) or "")
+  end
+end
+
+function startAction()
+  setActionButtonsEnabled(false)
 end
 
 function stopAction()
-  self.UI.setAttribute("resetButton" .. self.getGUID(), "color", CONSTANTS.buttonColor)
-  self.UI.setAttribute("resetButton" .. self.getGUID(), "onClick", "onResetCards")
-
-  self.UI.setAttribute("flipButton-3" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton-3" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton-2" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton-2" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton-1" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton-1" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton0" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton0" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton1" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton1" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton2" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton2" .. self.getGUID(), "onClick", "onFlip")
-  self.UI.setAttribute("flipButton3" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("flipButton3" .. self.getGUID(), "onClick", "onFlip")
-
-  
-  self.UI.setAttribute("discardButton" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("discardButton" .. self.getGUID(), "onClick", "onDiscard")  
-  self.UI.setAttribute("reshuffleButton" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("reshuffleButton" .. self.getGUID(), "onClick", "onReshuffle")  
-  self.UI.setAttribute("swapButton" .. self.getGUID(), "color", CONSTANTS.buttonColor) 
-  self.UI.setAttribute("swapButton" .. self.getGUID(), "onClick", "onSwap")  
+  setActionButtonsEnabled(true)
+  UNDO.lastActionTime = Time.time
 end
 
 function logAction(player, prefix, suffix)
@@ -1207,6 +1217,9 @@ function addCardToLog(card)
 end
 
 function onObjectEnterScriptingZone(zone, object)
+  if UNDO.restoring then
+    return -- cards being put back by UNDO: don't log them as duel cards
+  end
   if object.type == "Card" then
     local objectGUID = object.getGUID()
     local objectCopy = object
@@ -1217,6 +1230,7 @@ function onObjectEnterScriptingZone(zone, object)
       end
       if VARIABLES.visitingEmpowermentZone == nil then
         VARIABLES.visitingEmpowermentZone = object
+        local handSnapshot = snapshotIfFromHand(object, "Empower from hand")
 
         Wait.condition(
           function()
@@ -1243,6 +1257,7 @@ function onObjectEnterScriptingZone(zone, object)
                   end
                 end
                 if cardStayed then
+                  if handSnapshot then pushUndo(handSnapshot) end
                   local value = tonumber(object.getName())
                   if value ~= 0 and value <= 5 then
                     addCardToLog(objectCopy)
@@ -1270,7 +1285,8 @@ function onObjectEnterScriptingZone(zone, object)
         player = VARIABLES.player
       end
       if VARIABLES.visitingDuelZone == nil then
-        VARIABLES.visitingDuelZone = object      
+        VARIABLES.visitingDuelZone = object
+        local handSnapshot = snapshotIfFromHand(object, "Cheat from hand")
         Wait.condition(
           function()
             Wait.time(
@@ -1296,6 +1312,7 @@ function onObjectEnterScriptingZone(zone, object)
                 end
 
                 if cardStayed then
+                  if handSnapshot then pushUndo(handSnapshot) end
                   local zoneOccupants = zone.getObjects()
                   for i=1, #zoneOccupants, 1 do
                     -- Checks if we found a deck or a card
@@ -1322,6 +1339,320 @@ function onObjectEnterScriptingZone(zone, object)
     end
       
   end
+end
+
+---------------------------------------------------------------------------
+-- UNDO
+-- Before every button action (and when a card is cheated or used to empower
+-- from the hand) the panel takes a snapshot of where all of this player's
+-- fate cards are: every deck and loose card on the table, with its exact
+-- position and card order (getData), plus the fate cards in the hand.
+-- UNDO destroys those cards as they are now and spawns the snapshot back
+-- (spawnObjectData). Up to UNDO_LIMIT snapshots are kept; they are not saved
+-- with the game.
+--
+-- Which cards are "this player's": NOT by GUID. The Red and Blue fate decks
+-- were copied from each other, so their cards share GUIDs, and TTS gives a
+-- card a new GUID when it comes out of a deck while its GUID is taken. Each
+-- card is instead labelled in its GM Notes ("M4E fate deck: Red"), which
+-- stays with the card in and out of decks.
+---------------------------------------------------------------------------
+UNDO_LIMIT = 10           -- how many actions can be undone
+HAND_POLL_INTERVAL = 0.3  -- seconds between hand checks (to notice a card leaving the hand)
+FROM_HAND_WINDOW = 60     -- a card that left the hand this many seconds ago still counts as "from the hand"
+RESTORE_SETTLE_TIME = 1.5 -- seconds after an undo before buttons and zone logging come back
+LABEL_DELAY = 2           -- seconds after loading before cards are labelled (zones need a moment to fill)
+
+UNDO = {
+  history = {},       -- snapshots, oldest first
+  label = "",         -- GM Notes text marking this panel's cards, set in Undo_Init
+  handSeen = {},      -- guid -> true: cards in the hand at the last check
+  leftHandAt = {},    -- guid -> Time.time when the card was first seen missing from the hand
+  lastActionTime = 0, -- Time.time when the last button action finished
+  restoring = false,  -- true while an undo (or the first labelling) is respawning cards
+}
+
+--- Starts undo tracking. Called from onLoad once the zones are valid.
+function Undo_Init()
+  UNDO.label = "M4E fate deck: " .. VARIABLES.playerColor
+  pollHand()
+  Wait.time(pollHand, HAND_POLL_INTERVAL, -1)
+  Wait.time(labelOwnCards, LABEL_DELAY)
+end
+
+--- Is this card (an object, or an entry from deck.getObjects()) labelled as ours?
+function isOurLabel(notes)
+  return notes == UNDO.label
+end
+
+--- Is this GM Notes text empty (an unlabelled card)?
+function isUnlabelled(notes)
+  return notes == nil or notes == ""
+end
+
+--- The cards (guid -> object) in this panel's player's hand.
+function handCards()
+  local cards = {}
+  local ok, objects = pcall(function()
+    return Player[VARIABLES.playerColor].getHandObjects()
+  end)
+  if ok and objects then
+    for _, obj in ipairs(objects) do
+      if obj.type == "Card" then
+        cards[obj.getGUID()] = obj
+      end
+    end
+  end
+  return cards
+end
+
+--- Notes which cards have left the hand since the last check, and when.
+-- (GUIDs are fine here: a loose object keeps its GUID while it stays loose.)
+function pollHand()
+  local now = handCards()
+  for guid in pairs(UNDO.handSeen) do
+    if not now[guid] and not UNDO.leftHandAt[guid] then
+      UNDO.leftHandAt[guid] = Time.time
+    end
+  end
+  UNDO.handSeen = {}
+  for guid in pairs(now) do
+    UNDO.handSeen[guid] = true
+    UNDO.leftHandAt[guid] = nil
+  end
+end
+
+--- Labels unlabelled loose cards in this panel's zones, and fate cards (number
+-- names) in the hand. Cards already labelled for the other colour are left alone.
+function labelLooseCards()
+  for _, zone in pairs(VARIABLES.zones) do
+    for _, obj in ipairs(zone.getObjects()) do
+      if obj.type == "Card" and isUnlabelled(obj.getGMNotes()) then
+        obj.setGMNotes(UNDO.label)
+      end
+    end
+  end
+  for _, obj in pairs(handCards()) do
+    if tonumber(obj.getName()) ~= nil and isUnlabelled(obj.getGMNotes()) then
+      obj.setGMNotes(UNDO.label)
+    end
+  end
+end
+
+--- Labels every unlabelled card inside deck data (the data of a Deck object).
+-- Returns true if anything changed.
+function labelDeckData(data)
+  local changed = false
+  for _, card in ipairs(data.ContainedObjects or {}) do
+    if isUnlabelled(card.GMNotes) then
+      card.GMNotes = UNDO.label
+      changed = true
+    end
+  end
+  return changed
+end
+
+--- Runs once after loading: labels this panel's cards. Cards inside a deck can
+-- only be changed through the deck's data, so a deck with unlabelled cards is
+-- respawned from its labelled data (same place, same order). After the first
+-- load of a save this finds nothing to do.
+function labelOwnCards()
+  labelLooseCards()
+  local seen = {}
+  for _, zone in pairs(VARIABLES.zones) do
+    for _, obj in ipairs(zone.getObjects()) do
+      local guid = obj.getGUID()
+      if obj.type == "Deck" and not seen[guid] then
+        seen[guid] = true
+        local data = obj.getData()
+        if labelDeckData(data) then
+          UNDO.restoring = true
+          obj.destruct()
+          Wait.frames(function()
+            spawnObjectData({ data = data })
+            Wait.time(function() UNDO.restoring = false end, RESTORE_SETTLE_TIME)
+          end, 2)
+        end
+      end
+    end
+  end
+end
+
+--- Does this deck hold our cards, and does it hold anyone else's?
+-- Unlabelled cards in a deck with ours count as ours (they get labelled).
+function deckOwnership(deck)
+  local ours, others, unlabelled = false, false, false
+  for _, card in ipairs(deck.getObjects()) do
+    if isOurLabel(card.gm_notes) then
+      ours = true
+    elseif isUnlabelled(card.gm_notes) then
+      unlabelled = true
+    else
+      others = true
+    end
+  end
+  return ours, others, unlabelled
+end
+
+--- Records where all of this panel's cards are right now.
+-- heldCard (optional): a card that has just come out of the hand; it is
+-- recorded as being in the hand.
+-- Returns { label, piles = {data...}, hand = {data...} }.
+function takeSnapshot(label, heldCard)
+  labelLooseCards()
+  local snapshot = { label = label, piles = {}, hand = {} }
+  local inHand = handCards()
+  local heldGuid = heldCard and heldCard.getGUID()
+
+  for _, obj in ipairs(getObjects()) do
+    local guid = obj.getGUID()
+    if obj.type == "Card" and guid ~= heldGuid and isOurLabel(obj.getGMNotes()) then
+      if inHand[guid] then
+        table.insert(snapshot.hand, obj.getData())
+      else
+        table.insert(snapshot.piles, obj.getData())
+      end
+    elseif obj.type == "Deck" then
+      local ours = deckOwnership(obj)
+      if ours then
+        local data = obj.getData()
+        labelDeckData(data) -- any unlabelled cards come back labelled
+        table.insert(snapshot.piles, data)
+      end
+    end
+  end
+
+  if heldCard then
+    heldCard.setGMNotes(UNDO.label)
+    table.insert(snapshot.hand, heldCard.getData())
+  end
+  return snapshot
+end
+
+--- Adds a snapshot to the history, dropping the oldest past UNDO_LIMIT.
+function pushUndo(snapshot)
+  table.insert(UNDO.history, snapshot)
+  while #UNDO.history > UNDO_LIMIT do
+    table.remove(UNDO.history, 1)
+  end
+end
+
+--- Called at the start of every button action that was clicked by a player.
+function recordUndo(label)
+  if UNDO.restoring or not VARIABLES.validation then
+    return
+  end
+  pushUndo(takeSnapshot(label))
+end
+
+--- If card has just come out of this player's hand, returns a snapshot of the
+-- table as it was before (card back in the hand); otherwise nil.
+function snapshotIfFromHand(card, label)
+  if UNDO.restoring or not VARIABLES.validation then
+    return nil
+  end
+  local guid = card.getGUID()
+  local leftAt = UNDO.leftHandAt[guid]
+  if leftAt == nil
+      or Time.time - leftAt > FROM_HAND_WINDOW
+      or leftAt < UNDO.lastActionTime then -- moved out of the hand by a button (e.g. RESET)
+    return nil
+  end
+  local notes = card.getGMNotes()
+  if not (isOurLabel(notes) or isUnlabelled(notes)) then
+    return nil -- the other player's card
+  end
+  UNDO.leftHandAt[guid] = nil
+  return takeSnapshot(label, card)
+end
+
+--- Readable label for a flip button id, e.g. "Flip ++".
+function flipLabel(id)
+  -- The GUID is part of the pattern because Blue's (9332c8) starts with digits.
+  local modifier = tonumber((id or ""):match("flipButton([+-]?%d+)" .. self.getGUID())) or 0
+  if modifier == 0 then
+    return "Flip"
+  end
+  local sign = modifier > 0 and "+" or "-"
+  return "Flip " .. string.rep(sign, math.abs(modifier))
+end
+
+--- Spawns a card from its data into this panel's player's hand.
+function spawnIntoHand(data, index)
+  local ok, hand = pcall(function()
+    return Player[VARIABLES.playerColor].getHandTransform()
+  end)
+  if ok and hand then
+    data.Transform.posX = hand.position.x
+    data.Transform.posY = hand.position.y + 0.5 + index * 0.1
+    data.Transform.posZ = hand.position.z
+    data.Transform.rotX = 0
+    data.Transform.rotY = hand.rotation.y + 180
+    data.Transform.rotZ = 0
+  end
+  data.Locked = false
+  spawnObjectData({ data = data })
+end
+
+--- UNDO button: puts this panel's cards back where they were before the last action.
+function onUndo(player, _, _)
+  if UNDO.restoring then
+    return
+  end
+  local snapshot = table.remove(UNDO.history)
+  if snapshot == nil then
+    if player then
+      printToColor("Nothing to undo on the " .. VARIABLES.playerColor .. " flip panel.", player.color, Color.white)
+    end
+    return
+  end
+
+  -- Find every object holding our cards now: loose cards (table or hand) and decks.
+  local toDestroy = {}
+  for _, obj in ipairs(getObjects()) do
+    if obj.type == "Card" and isOurLabel(obj.getGMNotes()) then
+      table.insert(toDestroy, obj)
+    elseif obj.type == "Deck" then
+      local ours, others = deckOwnership(obj)
+      if ours and others then
+        -- A deck mixes our cards with the other player's: rebuilding it would
+        -- delete or duplicate cards, so stop and change nothing.
+        table.insert(UNDO.history, snapshot)
+        if player then
+          printToColor("Can't undo: a deck near " .. tostring(obj.getPosition()) ..
+            " mixes Red and Blue fate cards. Separate them first.", player.color, Color.white)
+        end
+        return
+      end
+      if ours then
+        table.insert(toDestroy, obj)
+      end
+    end
+  end
+
+  UNDO.restoring = true
+  startAction()
+  for _, obj in ipairs(toDestroy) do
+    obj.destruct()
+  end
+
+  -- Wait two frames so the old objects are really gone before spawning.
+  Wait.frames(function()
+    for _, data in ipairs(snapshot.piles) do
+      spawnObjectData({ data = data })
+    end
+    for index, data in ipairs(snapshot.hand) do
+      spawnIntoHand(data, index)
+    end
+    Wait.time(function()
+      UNDO.leftHandAt = {}
+      pollHand()
+      UNDO.restoring = false
+      stopAction()
+      VARIABLES.log = "undid: " .. snapshot.label .. " (" .. #UNDO.history .. " more undo(s) left)"
+      logAction(player)
+    end, RESTORE_SETTLE_TIME)
+  end, 2)
 end
 
 --- Gets player by color.
