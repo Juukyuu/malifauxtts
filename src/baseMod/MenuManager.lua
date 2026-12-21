@@ -558,10 +558,22 @@ function CallMenuAction(player,name)
     GeneralMenuOptions[name].action();
 end
 
+-- Other pictures the Global screen UI uses, by the name its XML calls them.
+-- They have to be listed here: setCustomAssets below replaces the whole list on load.
+local EXTRA_UI_IMAGES = {
+    -- Behind the Game Setup pop-up's controls (890 x 1600, same shape as the panel).
+    -- On the Steam Cloud; the original is assets/Deployment/Titania Set up.jpg.
+    GameSetupBackground = "https://steamusercontent-a.akamaihd.net/ugc/13389920125664544087/4B5CB0FF057EEA21353C75595A7801A11C87C3BF/",
+}
+
 function rebuildAssets()
     local assets = {};
     for optionName,details in pairs(GeneralMenuOptions) do
         assets[#assets+1]={name=optionName , url = details.image};
+    end
+
+    for name, url in pairs(EXTRA_UI_IMAGES) do
+        assets[#assets+1] = {name = name, url = url};
     end
 
     UI.setCustomAssets(assets)

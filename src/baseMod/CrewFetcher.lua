@@ -26,6 +26,39 @@ local MARKER_BAG_GUID = "7abb2f"
 local TOKEN_ROW = {x = 5, z = 20.2, spacing = 1.75}  -- slot 0 is the soulstones
 local MARKER_ROW = {x = 5, z = 22.8, spacing = 2.2}  -- markers are bigger
 
+-- Soulstone cost and keywords of every model, made from The Library
+local MODEL_COSTS = require("baseMod/ModelCosts")
+local DEFAULT_CREW_SIZE = 50
+local MAX_SOULSTONES = 6
+local OUT_OF_KEYWORD_TAX = 1 -- extra cost of a hire that shares no keyword with the leader and isn't Versatile
+
+-- Names that differ between the crew builders (BiggerHat, theoryfaux) and our cards:
+-- name in a list -> name of our card. Differences of "The", punctuation, accents and
+-- capitals, spaces and hyphens don't need an entry, normalizeName already ignores those.
+local NAME_ALIASES = {
+    ["Doppleganger"] = "Doppelganger",
+    ["Nia, Fractured Future"] = "Nia, Fractured",
+    ["Parker Barrows, Most Wanted"] = "Parker Barrowsn Most Wanted",
+    ["Rami LaCroix"] = "Rami",
+    ["Raphael LaCroix"] = "Raphael",
+    ["Sonnia Criid, Unrelenting"] = "Sonnia Cridd, Unrelenting",
+    ["Sunless Self"] = "Sunlesss Self",
+}
+
+-- Accented letters some crew builders use (Niño Ortega, Bête Noire): letter -> plain letter
+local ACCENTS = {
+    ["á"] = "a", ["à"] = "a", ["â"] = "a", ["ä"] = "a", ["ã"] = "a",
+    ["é"] = "e", ["è"] = "e", ["ê"] = "e", ["ë"] = "e",
+    ["í"] = "i", ["ì"] = "i", ["î"] = "i", ["ï"] = "i",
+    ["ó"] = "o", ["ò"] = "o", ["ô"] = "o", ["ö"] = "o", ["õ"] = "o", ["ō"] = "o",
+    ["ú"] = "u", ["ù"] = "u", ["û"] = "u", ["ü"] = "u", ["ū"] = "u",
+    ["ñ"] = "n", ["ç"] = "c",
+}
+local IGNORED_WORDS = {the = true}
+
+-- Tokens and markers already laid out for this crew, so two crew cards don't overlap
+local tokenLayout = {}
+
 -- What this notecard fetched. Saved with the game, so Delete Crew still works after a load.
 local crew = {
     spawned = {},    -- list of {guid = "...", hasModel = true/false}
@@ -190,24 +223,23 @@ function spawnCrewCardTokens(card)
     local config = JSON.decode(state)
     if config == nil or config["type"] ~= "crewCard" then return end
     if config.tokens ~= nil and config.tokens ~= "" then
-        spawnRow(TOKEN_BAG_GUID, "Adaptable,Focused,Shielded," .. config.tokens, TOKEN_ROW, 1)
+        spawnRow(TOKEN_BAG_GUID, "Adaptable,Focused,Shielded," .. config.tokens, TOKEN_ROW, tokenLayout.tokens)
     end
     if config.markers ~= nil and config.markers ~= "" then
-        spawnRow(MARKER_BAG_GUID, "Remains," .. config.markers, MARKER_ROW, 0)
+        spawnRow(MARKER_BAG_GUID, "Remains," .. config.markers, MARKER_ROW, tokenLayout.markers)
     end
 end
 
--- Takes each name in a comma separated list out of the bag and places them in a row
-function spawnRow(bagGUID, nameList, row, firstSlot)
+-- Takes each name in a comma separated list out of the bag and places them in a row.
+-- layout remembers the next free slot and the names already placed.
+function spawnRow(bagGUID, nameList, row, layout)
     local bag = getObjectFromGUID(bagGUID)
-    local slot = firstSlot
-    local done = {} -- some cards list Adaptable again
     for rawName in string.gmatch(nameList, "([^,]+)") do
-        local name = normalizeName(rawName:match("^%s*(.-)%s*$"))
-        if not done[name] then
-            done[name] = true
-            if takeFromBag(bag, name, getRowPosition(row, slot)) then
-                slot = slot + 1
+        local name = normalizeName(trim(rawName))
+        if not layout.placed[name] then
+            layout.placed[name] = true
+            if takeFromBag(bag, name, getRowPosition(row, layout.slot)) then
+                layout.slot = layout.slot + 1
             end
         end
     end
@@ -300,6 +332,10 @@ end
 function retrieve_crew()
     deleteCrew()
     crew.color = playerColor
+    tokenLayout = {
+        tokens = {slot = 1, placed = {}}, -- slot 0 is the soulstones
+        markers = {slot = 0, placed = {}},
+    }
     local placingReferences = false
    
     if referenceCardsContainerObject == nil then
@@ -315,29 +351,36 @@ function retrieve_crew()
    local modelPosition = 0
    local description = self.getData().Description
    local separatedCrew = mysplit(description)
+   -- What's in the bags before any card leaves them
+   local modelCards = referenceCardsContainerObject.getObjects()
+   local upgradeCards = upgradeContainerObject.getObjects()
    local cardNames = getBagCardNames() -- read once, before any card leaves the bag
    local usedNames = {}
+   local section = ""      -- the heading we are under, e.g. "Hires:"
+   local leader = nil
+   local hires = {}
+   local listedNames = {}  -- every name in the list, to not fetch a listed crew card twice
    
-   local faction = getFaction(separatedCrew[1])
+   local faction = getFaction(separatedCrew)
    GetPlayerFromColor(playerColor).broadcast("Retrieving '"..separatedCrew[1].."' crew ",Color[playerColor])
    for key,value in pairs(separatedCrew) do
     local starterCharacter = string.sub(value, 1, 2)
-    if starterCharacter == 'Si' and key >1 then
-        local soulstones =string.sub(value,-2):gsub("%s+","")
-        soulstones=tonumber(soulstones)
-        
-        if soulstones>6 then
-            soulstones=6
-        end
-        getSoulstones(soulstones)
-    end
     if starterCharacter == '  ' then
       local entity = string.sub(value, 3)
       local secondCharacter = string.sub(entity, 1, 2)
       if secondCharacter == '  ' then
-        spawnUpgrade(string.sub(entity, 3),modelPosition)
-        print('upgrade: ' .. string.sub(entity, 3))
+        local upgradeName = resolveAlias(trim(entity))
+        listedNames[normalizeName(upgradeName)] = true
+        spawnUpgrade(upgradeName,modelPosition)
+        print('upgrade: ' .. upgradeName)
       else
+        entity = resolveAlias(trim(entity))
+        listedNames[normalizeName(entity)] = true
+        if section == 'Leader:' and leader == nil then
+            leader = entity
+        elseif section == 'Hires:' then
+            table.insert(hires, entity)
+        end
         local cardName = entity
         if placingReferences == false then
             cardName = nextVariantName(entity, cardNames, usedNames)
@@ -354,7 +397,8 @@ function retrieve_crew()
         
       end
     else
-        if value == 'References:' then
+        section = trim(value)
+        if section == 'References:' then
             placingReferences = true    
             modelPosition = modelPosition + 2
         end
@@ -362,11 +406,164 @@ function retrieve_crew()
     end
     
    end
+
+   if placingReferences == false then
+       modelPosition = modelPosition + 2
+   end
+   for _, crewCardName in ipairs(findCrewCards(modelCards, upgradeCards, leader)) do
+       if not listedNames[normalizeName(crewCardName)] then
+           spawnUpgrade(crewCardName, modelPosition)
+       end
+   end
+   getSoulstones(countSoulstones(description, leader, hires))
 end
--- Lowercase, without punctuation, so names compare the same way as in spawnModel
+
+-- Removes spaces from both ends. Done by hand because the usual pattern, "^%s*(.-)%s*$",
+-- gives "pattern too complex" in TTS on lines of 65 characters or more (long crew names).
+function trim(text)
+    local first, last = 1, #text
+    while first <= last and text:sub(first, first):find("%s") do
+        first = first + 1
+    end
+    while last >= first and text:sub(last, last):find("%s") do
+        last = last - 1
+    end
+    return text:sub(first, last)
+end
+
+-- The state a card saved, as a table. Works on cards that are still inside a bag.
+function readCardState(containedObject)
+    local state = containedObject.lua_script_state
+    if state == nil or state == "" then return {} end
+    return JSON.decode(state) or {}
+end
+
+-- Names of the leader's crew cards that are in the upgrades bag (usually one, Kastore has two).
+-- modelCards and upgradeCards are the bags' contents from before anything was taken out.
+function findCrewCards(modelCards, upgradeCards, leader)
+    if leader == nil then return {} end
+    local wanted = {}
+    for _, card in ipairs(modelCards) do
+        if normalizeName(card.name) == normalizeName(leader) then
+            for name in string.gmatch(readCardState(card).crewCard or "", "([^|]+)") do
+                wanted[normalizeName(trim(name))] = true
+            end
+            break
+        end
+    end
+
+    local byName, byMaster = {}, {}
+    for _, card in ipairs(upgradeCards) do
+        local state = readCardState(card)
+        if state.type == "crewCard" then
+            if wanted[normalizeName(card.name)] then
+                table.insert(byName, card.name)
+            elseif costKey(state.master or "") == costKey(leader) then
+                table.insert(byMaster, card.name)
+            end
+        end
+    end
+    -- The master's card can have an outdated or misspelled crew card name.
+    -- Then use the crew cards that name this master instead.
+    if #byName > 0 then return byName end
+    if #byMaster == 0 then
+        broadcastToColor("No crew card found for " .. leader, playerColor, Color.Orange)
+    end
+    return byMaster
+end
+
+-- Same as key() in UtilityScripts/genModelCosts.py
+function costKey(name)
+    return normalizeName(name)
+end
+
+-- {cost = 6, keywords = "woe"}, or nil for an unknown model. "Alp 2" uses Alp's entry.
+function getModelCost(name)
+    local withoutNumber = name:gsub("%s+%d+$", "")
+    return MODEL_COSTS[costKey(name)] or MODEL_COSTS[costKey(withoutNumber)]
+end
+
+function isInKeyword(hireKeywords, leaderKeywords)
+    for keyword in string.gmatch(hireKeywords, "([^,]+)") do
+        if keyword == "versatile" then return true end
+        for leaderKeyword in string.gmatch(leaderKeywords, "([^,]+)") do
+            if keyword == leaderKeyword then return true end
+        end
+    end
+    return false
+end
+
+-- How many soulstones the crew starts with: what's left of the crew size, from 0 to 6.
+-- Uses the list's own "Pool:" if it has one, otherwise adds up the hires.
+function countSoulstones(description, leader, hires)
+    local pool = tonumber(description:match("Pool:%s*(%-?%d+)"))
+    if pool == nil then
+        local size = tonumber(description:match("Size:%s*(%d+)")) or DEFAULT_CREW_SIZE
+        local leaderCost = leader ~= nil and getModelCost(leader) or nil
+        local total = 0
+        local unknown = {}
+        for _, hire in ipairs(hires) do
+            local model = getModelCost(hire)
+            if model == nil then
+                table.insert(unknown, hire)
+            else
+                total = total + model.cost
+                if leaderCost ~= nil and not isInKeyword(model.keywords, leaderCost.keywords) then
+                    total = total + OUT_OF_KEYWORD_TAX
+                end
+            end
+        end
+        pool = size - total
+        broadcastToColor("Crew cost: " .. total .. " of " .. size, playerColor, Color[playerColor])
+        if #unknown > 0 then
+            broadcastToColor("Check your soulstones, cost unknown for: " .. table.concat(unknown, ", "), playerColor, Color.Orange)
+        end
+    end
+    return math.max(0, math.min(MAX_SOULSTONES, pool))
+end
+
+-- The form names are compared in: lowercase, no accents, punctuation, spaces or the word
+-- "the". "Hamelin, The Plaguebringer" -> "hamelinplaguebringer", "Tyrant-Torn" -> "tyranttorn".
+-- Results are remembered, because the bag has 1,200 names to compare against.
+local normalizedNames = {}
 function normalizeName(name)
-    local cleaned = name:gsub("[%c%p]", "")
-    return string.lower(cleaned)
+    if normalizedNames[name] ~= nil then
+        return normalizedNames[name]
+    end
+    local text = name
+    for accented, plain in pairs(ACCENTS) do -- before lowercasing, which can garble accented letters
+        text = text:gsub(accented, plain)
+    end
+    text = string.lower(text):gsub("[%c%p]", "")
+    local words = {}
+    for word in text:gmatch("%S+") do
+        if not IGNORED_WORDS[word] then
+            table.insert(words, word)
+        end
+    end
+    normalizedNames[name] = table.concat(words)
+    return normalizedNames[name]
+end
+
+-- Our card's name for a name in a pasted list
+local aliasesByKey = nil
+function resolveAlias(name)
+    if aliasesByKey == nil then
+        aliasesByKey = {}
+        for listName, cardName in pairs(NAME_ALIASES) do
+            aliasesByKey[normalizeName(listName)] = cardName
+        end
+    end
+    return aliasesByKey[normalizeName(name)] or name
+end
+
+function hasNumberedCard(modelName, cardNames)
+    for number = 1, 9 do
+        if cardNames[normalizeName(modelName .. " " .. number)] then
+            return true
+        end
+    end
+    return false
 end
 
 -- Set of every (normalized) card name in the ALL bag
@@ -381,13 +578,21 @@ end
 -- A crew list repeats the plain name for duplicates ("Changeling", "Changeling"),
 -- but the cards are "Changeling", "Changeling 2", "Changeling 3".
 -- Returns the first variant that this crew hasn't used yet.
+-- Some models have no plain card, only numbered ones (Amai 1, Amai 2): then start at those.
 function nextVariantName(modelName, cardNames, usedNames)
-    if not usedNames[normalizeName(modelName)] then
+    local plainKey = normalizeName(modelName)
+    local hasPlainCard = cardNames[plainKey] or not hasNumberedCard(modelName, cardNames)
+    if hasPlainCard and not usedNames[plainKey] then
         usedNames[normalizeName(modelName)] = true
         return modelName
     end
-    -- 1 is tried last: a few models number their extra card " 1" (Walking Cannon 1)
-    for _, number in ipairs({2, 3, 4, 5, 6, 7, 8, 9, 1}) do
+    -- 1 is tried last: a few models number their extra card " 1" (Walking Cannon 1).
+    -- Without a plain card, 1 is the first copy (Amai 1).
+    local numbers = {2, 3, 4, 5, 6, 7, 8, 9, 1}
+    if not hasPlainCard then
+        numbers = {1, 2, 3, 4, 5, 6, 7, 8, 9}
+    end
+    for _, number in ipairs(numbers) do
         local variant = modelName .. " " .. number
         local key = normalizeName(variant)
         if cardNames[key] and not usedNames[key] then
@@ -408,11 +613,18 @@ function getSoulstones(soulstones)
         wait=wait+5
     end
 end
-function getFaction(firstCrewLine)
-    for faction,color in pairs(Factions) do
-        if ends_with(firstCrewLine,"(".. faction ..")") then
-            setPlayerBoard(faction)
-            return faction;
+-- The faction is in brackets at the end of the crew's name, or on a line of its own after it
+function getFaction(crewLines)
+    for _, line in ipairs(crewLines) do
+        line = trim(line)
+        if line == 'Leader:' then
+            break
+        end
+        for faction,color in pairs(Factions) do
+            if ends_with(line,"(".. faction ..")") then
+                setPlayerBoard(faction)
+                return faction;
+            end
         end
     end
 end
@@ -480,13 +692,13 @@ function spawnModel(modelName,modelSlot,faction,isReference,cardNames)
     local found = 0;
     local color = Factions[faction];
     for key,containedObject in pairs(referenceCardsContainerObject.getObjects()) do
-        local isEquivalentModel = string.lower(containedObject.name:gsub("[%c%p]", "")) == string.lower(modelName:gsub("[%c%p]", ""));
+        local isEquivalentModel = normalizeName(containedObject.name) == normalizeName(modelName)
         if isReference and modelName~="" then
             -- "Alp" should match "Alp 2" but not "Alphonse": only a number may follow the name
             local cardName = normalizeName(containedObject.name)
             local wantedName = normalizeName(modelName)
             local leftover = cardName:sub(#wantedName + 1)
-            isEquivalentModel = starts_with(cardName, wantedName) and leftover:match("^%s*%d*$") ~= nil
+            isEquivalentModel = starts_with(cardName, wantedName) and leftover:match("^%d*$") ~= nil
         end
         if isEquivalentModel then
             ismodel = true
@@ -528,7 +740,7 @@ end
 function spawnUpgrade (modelName,modelSlot)
     local found = false
     for key,containedObject in pairs(upgradeContainerObject.getObjects()) do
-        if string.lower(containedObject.name:gsub("[%c%p]", "")) == string.lower(modelName:gsub("[%c%p]", "")) then
+        if normalizeName(containedObject.name) == normalizeName(modelName) then
             found = true
             upgradeContainerObject.takeObject({
                 index = containedObject.index,

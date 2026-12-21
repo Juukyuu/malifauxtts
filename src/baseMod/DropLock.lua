@@ -8,7 +8,8 @@
 --     what the base rests on (so a base half over a terrain edge sits on it).
 --   * The model only moves up/down by the gap; its facing and angle are kept
 --     exactly as it was held (it is NOT stood upright).
---   * Other models/markers and held objects don't count as support.
+--   * Other models and held objects don't count as support. Markers do, for
+--     models: a model over a marker stands on top of it.
 --   * Dropped onto a bag or deck: left to TTS so it goes in.
 --   * No support found (e.g. off the table): falls back to LOCK WHEN SETTLED.
 --
@@ -52,15 +53,24 @@
 --   DropLock_Init(saved.dropLock)              in onLoad
 --   dropLock = DropLock_GetSaveData()          in onSave's table
 --
--- TOGGLES: two buttons on the screen, under Game Setup, each for everyone:
+-- TOGGLES: four buttons on the screen, under Game Setup, each for everyone:
 --   Snap      (Global XML id dropLockSnapToggle,     label dropLockSnapLabel)
 --   Auto Lock (Global XML id dropLockAutoLockToggle, label dropLockAutoLockLabel)
--- Both start OFF in a new game; the choices are saved with the game.
+--   Base to Model  (Global XML id dropLockModelSnapToggle,  label dropLockModelSnapLabel)
+--   Base to Marker (Global XML id dropLockMarkerSnapToggle, label dropLockMarkerSnapLabel)
+-- In a new game Snap starts ON and the others OFF; the choices are saved with the game.
 -- Spectators (Grey) can't change them. What a drop does:
 --   Snap ON,  Auto Lock ON:  snapped onto its support and locked
 --   Snap ON,  Auto Lock OFF: snapped onto its support, left unlocked
 --   Snap OFF, Auto Lock ON:  falls naturally, locked once it settles
 --   Snap OFF, Auto Lock OFF: nothing extra (plain TTS)
+-- Base to Model / Base to Marker ON adds a step before those (BASE SNAP): a model
+-- or marker dropped on or close to a model / a marker is shifted sideways until
+-- the bases just touch (the maths is in BaseContact.lua). Both ON: a dropped model
+-- goes to models first, and may cover markers to reach one. A shifted model is always set down on its support, even with
+-- Snap OFF, so it can't bump its neighbour while falling.
+
+local BaseContact = require("baseMod/BaseContact")
 
 local AUTO_LOCK_ON_DROP    = false            -- starting value for a new game; the on-screen Auto Lock button changes it
 local HOVER_UNLOCK_ENABLED = false            -- OFF since 2026-12-16 (user asked to remove auto unlock); set true to bring it back
@@ -74,7 +84,9 @@ local SETTLE_CHECKS     = 3                   -- still checks in a row needed be
 local SETTLE_DISTANCE   = 0.01                -- inches; moving less than this between checks counts as still
 local SETTLE_SPIN       = 0.05                -- spin speed below this counts as still
 local SETTLE_TIMEOUT    = 5                   -- seconds; lock anyway if it still hasn't settled
-local SNAP_ON_DROP      = false               -- starting value for a new game; the on-screen Snap button changes it
+local SNAP_ON_DROP      = true                -- starting value for a new game; the on-screen Snap button changes it
+local MODEL_SNAP_ON_DROP  = false             -- starting value for a new game; the on-screen Base to Model button changes it
+local MARKER_SNAP_ON_DROP = false             -- starting value for a new game; the on-screen Base to Marker button changes it
 local SNAP_RING_RAYS    = 8                   -- rays around the base edge (plus one in the centre)
 local SNAP_EDGE         = 0.9                 -- how far out the edge rays are, as a share of the base radius
 local SNAP_START_ABOVE  = 0.05                -- inches above the base bottom that the rays start from
@@ -129,8 +141,10 @@ local function isSupport(obj, other)
 end
 
 -- Find what the base would rest on if lowered straight down.
--- Returns the support's height and the object hit, or nil if nothing is below.
-local function findSupport(obj)
+-- Returns the support's height, the object hit and the height of the base's
+-- underside; the first two are nil if nothing is below.
+-- dx, dz (optional): look from this far to the side of where the model is now.
+local function findSupport(obj, dx, dz)
     local bounds = obj.getBounds()                         -- world box around the model
     local bottom = bounds.center.y - bounds.size.y / 2     -- underside of the base
     -- Base radius. Bounds include the figure on top, which can stick out past
@@ -142,7 +156,7 @@ local function findSupport(obj)
     end
     local radius = width / 2 * SNAP_EDGE
 
-    local c = bounds.center
+    local c = { x = bounds.center.x + (dx or 0), z = bounds.center.z + (dz or 0) }
     local startY = bottom + SNAP_START_ABOVE
     local points = { Vector(c.x, startY, c.z) }
     for i = 1, SNAP_RING_RAYS do
@@ -169,10 +183,16 @@ end
 
 -- Snap the model onto its support, and lock it if `lock` is true. Returns
 -- false if there was nothing to snap onto (the caller decides what's next).
-local function snapDown(obj, lock)
-    local supportY, supportObj, bottom = findSupport(obj)
+-- dx, dz (optional): also shift it sideways by this much, in the same move.
+local function snapDown(obj, lock, dx, dz)
+    dx, dz = dx or 0, dz or 0
+    local supportY, supportObj, bottom = findSupport(obj, dx, dz)
     if supportY == nil then return false end
     if SNAP_CONTAINER_TAGS[supportObj.tag] then return true end  -- over a bag: let TTS put it in
+
+    -- A model over a marker stands on top of it instead of sinking into it.
+    local markerTop = BaseContact.markerTopUnder(obj, supportY, dx, dz)
+    if markerTop ~= nil and markerTop > supportY then supportY = markerTop end
 
     if lock then
         obj.setLock(true)                               -- lock first so physics can't move it
@@ -181,20 +201,24 @@ local function snapDown(obj, lock)
         obj.setAngularVelocity(Vector(0, 0, 0))
     end
     local pos = obj.getPosition()
-    obj.setPosition(Vector(pos.x, pos.y + (supportY - bottom), pos.z))  -- straight down by the gap
+    obj.setPosition(Vector(pos.x + dx, pos.y + (supportY - bottom), pos.z + dz))  -- down by the gap
     return true
 end
 
 ------------- SNAP / AUTO LOCK TOGGLES --------
 -- snapOnDrop = whether drops snap down right now (starts as SNAP_ON_DROP).
 -- autoLock   = whether drops lock right now (starts as AUTO_LOCK_ON_DROP).
+-- modelSnap  = whether drops snap base to base with models right now (starts as MODEL_SNAP_ON_DROP).
+-- markerSnap = whether drops snap base to base with markers right now (starts as MARKER_SNAP_ON_DROP).
 -- The screen buttons flip them and Global's onSave keeps them.
 local snapOnDrop = SNAP_ON_DROP
 local autoLock   = AUTO_LOCK_ON_DROP
+local modelSnap  = MODEL_SNAP_ON_DROP
+local markerSnap = MARKER_SNAP_ON_DROP
 
 -- Bump when the defaults change, so settings saved under the old defaults are
--- ignored once (v1 saves had Snap ON by default; from v2 both start OFF).
-local TOGGLE_SAVE_VERSION = 2
+-- ignored once (v1: Snap ON; v2: all OFF; v3: Snap ON, the rest OFF).
+local TOGGLE_SAVE_VERSION = 3
 
 local TOGGLE_COLOR_ON  = "#00FF11"   -- green, like the Game Setup button
 local TOGGLE_COLOR_OFF = "#888888"   -- grey
@@ -212,6 +236,16 @@ local TOGGLES = {
         button = "dropLockAutoLockToggle", label = "dropLockAutoLockLabel", name = "Auto Lock",
         get = function() return autoLock end,
         set = function(v) autoLock = v end,
+    },
+    modelSnap = {
+        button = "dropLockModelSnapToggle", label = "dropLockModelSnapLabel", name = "Base to Model",
+        get = function() return modelSnap end,
+        set = function(v) modelSnap = v end,
+    },
+    markerSnap = {
+        button = "dropLockMarkerSnapToggle", label = "dropLockMarkerSnapLabel", name = "Base to Marker",
+        get = function() return markerSnap end,
+        set = function(v) markerSnap = v end,
     },
 }
 
@@ -359,6 +393,23 @@ local function relockIfUnused(obj)
     -- settle(obj, record)                                 -- HOLD FLAT (off): make sure it locks flat, in place
 end
 
+------------- BASE SNAP -----------------------
+
+-- If the dropped model is on or close to a base it may snap to, put it base to base.
+-- Returns true if it was placed (nothing more to do for this drop).
+local function snapToBase(player_color, obj)
+    local floorY, floorObj = findSupport(obj)
+    if floorY == nil or SNAP_CONTAINER_TAGS[floorObj.tag] then return false end  -- off the table, or going into a bag
+
+    local status, dx, dz = BaseContact.findShift(obj, floorY, modelSnap, markerSnap)
+    if status == "blocked" then
+        broadcastToColor("Base to base: no free spot close enough, so it was left where you dropped it.",
+            player_color, TOGGLE_MSG_TINT)
+    end
+    if status ~= "snap" then return false end
+    return snapDown(obj, autoLock, dx, dz)
+end
+
 ------------- PUBLIC --------------------------
 
 -- Called from Global's onObjectHover. TTS calls it whenever the object under a
@@ -389,6 +440,9 @@ end
 function DropLock_OnDrop(player_color, obj)
     if obj ~= nil then endHoverUnlock(obj) end  -- it's been moved: gravity back, the drop decides its lock now
     if not isDropLockClass(obj) then return end
+
+    -- Base to Model / Marker ON: next to such a base, so place it touching that one.
+    if (modelSnap or markerSnap) and snapToBase(player_color, obj) then return end
 
     -- Snap ON: move it straight down onto its support (and lock it if Auto
     -- Lock is ON). If there's nothing under it, fall through to the settle lock.
@@ -427,6 +481,8 @@ function DropLock_Init(saved)
     if type(saved) == "table" and saved.version == TOGGLE_SAVE_VERSION then
         if type(saved.snapOnDrop) == "boolean" then snapOnDrop = saved.snapOnDrop end
         if type(saved.autoLock)   == "boolean" then autoLock   = saved.autoLock   end
+        if type(saved.modelSnap)  == "boolean" then modelSnap  = saved.modelSnap  end
+        if type(saved.markerSnap) == "boolean" then markerSnap = saved.markerSnap end
     end
     -- Menu Manager rebuilds the screen UI shortly after loading, so show the
     -- settings once now and again once that has happened.
@@ -434,7 +490,7 @@ function DropLock_Init(saved)
     Wait.time(showToggleButtons, 3)
 end
 
--- Shows both toggle buttons again. For code that rebuilds the whole screen UI
+-- Shows the toggle buttons again. For code that rebuilds the whole screen UI
 -- (e.g. the Game Setup pop-up filling in its map list), which resets them.
 function DropLock_RefreshButtons()
     showToggleButtons()
@@ -442,9 +498,14 @@ end
 
 -- Called from Global's onSave.
 function DropLock_GetSaveData()
-    return { version = TOGGLE_SAVE_VERSION, snapOnDrop = snapOnDrop, autoLock = autoLock }
+    return {
+        version = TOGGLE_SAVE_VERSION, snapOnDrop = snapOnDrop, autoLock = autoLock,
+        modelSnap = modelSnap, markerSnap = markerSnap,
+    }
 end
 
 -- The on-screen buttons (onClick in Global XML).
 function DropLock_OnSnapToggle(player)     flipToggle("snap", player)     end
 function DropLock_OnAutoLockToggle(player) flipToggle("autoLock", player) end
+function DropLock_OnModelSnapToggle(player)  flipToggle("modelSnap", player)  end
+function DropLock_OnMarkerSnapToggle(player) flipToggle("markerSnap", player) end
